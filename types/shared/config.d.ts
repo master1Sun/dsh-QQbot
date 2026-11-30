@@ -1,10 +1,3 @@
-/**
- * 插件配置：运行时解析。
- *
- * 配置来源合并（高 → 低）：cordis entry 配置 > config.json（设置界面保存）>
- * credentials.json（扫码 / 手动保存的凭据）> 环境变量（仅 appId/appSecret）> 默认值。
- * 解析是容错的：缺凭据不抛错（插件照常加载，状态接口提示未配置，引导扫码/填写）。
- */
 /** 可选的显式模型路由，格式 "provider/model[:输出token上限]"。 */
 export interface QqbotModelSelection {
     provider: string;
@@ -176,7 +169,11 @@ export interface QqbotConfig {
     /** 按群覆盖配置：群 openid → 覆盖字段（仅聊天行为子集）。 */
     groupOverrides: Record<string, GroupOverrideConfig>;
 }
-/** "provider/model" 或 "provider/model:cap" → 显式模型路由；非法返回 null。 */
+/**
+ * "provider/model" 或 "provider/model:cap" → 显式模型路由；非法返回 null。
+ * 模型 id 自身可能含 "/"（如 deepseek-ai/DeepSeek-V4.1-Flash），所以只能在第一个
+ * "/" 处切出 provider，其余整段是模型 id；只有结尾的 :<正整数> 才算 maxTokens。
+ */
 export declare function parseModelSelection(raw: string): QqbotModelSelection | null;
 /**
  * QqbotModelSelection → "provider/model[:cap]"。

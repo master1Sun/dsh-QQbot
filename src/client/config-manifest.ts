@@ -104,9 +104,9 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
 
   // ── 消息与回复 ──────────────────────────────────────────────────────────
   { key: "markdownReply", group: "reply", type: "boolean",
-    help: ["允许用 QQ Markdown（msg_type=2）回复。开启后**按内容自动判定**：代码、表格、清单、粗体等才用 Markdown，日常闲聊走纯文本。", "Allow QQ Markdown (msg_type=2) replies. When on, the format is chosen per message by content: code, tables, lists and emphasis use Markdown, casual chat goes plain."],
-    example: ["true（默认，按内容自动选择）", "true (default, chosen by content)"],
-    notes: ["被平台拒绝时自动降级纯文本，无需手动关闭；关闭则所有回复都用纯文本。", "Rejected Markdown falls back to plain text automatically; turning this off forces plain text everywhere."] },
+    help: ["回复是否用 QQ Markdown（msg_type=2）发送。开启则所有回复都用 Markdown，关闭则全部走纯文本。", "Whether replies are sent as QQ Markdown (msg_type=2). On sends every reply as Markdown; off sends everything as plain text."],
+    example: ["true（默认，全部用 Markdown）", "true (default, all replies as Markdown)"],
+    notes: ["被平台拒绝时自动降级纯文本，无需手动关闭。", "Rejected Markdown falls back to plain text automatically."] },
   { key: "quoteReply", group: "reply", type: "enum", options: ENUM_QUOTE,
     help: ["出站引用范围（仅群聊）。", "Outbound quote scope (groups only)."],
     example: ["\"at\"（默认，仅 @ 回复引用）", "\"at\" (default, quote @ replies only)"],

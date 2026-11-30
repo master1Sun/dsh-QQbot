@@ -631,13 +631,36 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
   });
 
   /**
+   * 兜底反查：不依赖会话 id 的字面值，而是拿请求里的 agent 去**已知会话的 agent 实例**
+   * 上对对象身份（`ctx.agents.get(会话id)` 返回的就是该会话的 Agent）。
+   * 用于「agent.sessionId 与插件记录的会话 id 对不上」这种情形——身份比对不受命名/来源影响。
+   */
+  const sessionIdForAgent = (agent: unknown): string => {
+    if (!agent || typeof agent !== "object") return "";
+    const registry = (ctx as unknown as { agents?: QqAgentRegistry }).agents;
+    if (!registry || typeof registry.get !== "function") return "";
+    for (const bot of bots.list()) {
+      const ids = new Set<string>([...bot.state.recordBySession.keys(), ...bot.state.chatSession.values()]);
+      for (const id of ids) {
+        try {
+          if (registry.get(id) === agent) return id;
+        } catch { /* 宿主注册表异常：忽略该 id，继续找 */ }
+      }
+    }
+    return "";
+  };
+
+  /**
    * 由 Agent 的会话 id 反查它属于哪个 QQ 聊天。
    * 优先用仍在的被动回复记录（有凭证可走被动通道）；记录已被消费时用 chatSession 反查聊天键。
    */
   const chatForSession = (
     sessionId: string,
   ): { bot: BotRuntime; record: PassiveReplyRecord | null; target: ReplyTarget | null } | null => {
-    const bot = bots.botForSession(sessionId);
+    // 必须用 findBySession：botForSession 只查「会话绑定时登记」的索引表，索引被裁剪、
+    // 或会话不是经 webhook delivery 绑定（例如同会话 followup）时会查不到；
+    // findBySession 会退一步扫描各机器人的 recordBySession / chatSession。
+    const bot = bots.findBySession(sessionId);
     if (!bot) return null;
     const target = resolveChatTarget(bot.state, sessionId);
     if (!target) return null;
@@ -663,14 +686,32 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     const questions = (Array.isArray(request?.questions) ? request.questions : []) as UserQuestionItem[];
     if (questions.length === 0) return next();
     const agent = request?.agent;
-    const sessionId = typeof agent?.sessionId === "string" ? agent.sessionId
+    const idFromAgent = typeof agent?.sessionId === "string" ? agent.sessionId
       : typeof agent?.id === "string" ? agent.id : "";
-    const found = sessionId ? chatForSession(sessionId) : null;
+    let found = idFromAgent ? chatForSession(idFromAgent) : null;
+    // 字面 id 对不上时，改用「agent 实例身份」反查（见 sessionIdForAgent）。
+    if (!found) {
+      const byIdentity = sessionIdForAgent(agent);
+      if (byIdentity) found = chatForSession(byIdentity);
+    }
     if (!found || !found.target) {
-      // 诊断用：这条日志能区分「监听器没被触发」与「触发了但认不出是 QQ 会话」。
-      // 前者不会打这条日志（说明作用域/注册有问题），后者会打（说明会话→聊天反查失败）。
+      // 诊断用：一条日志给全「谁在问、我们认得哪些会话」，便于一眼定位反查失败的原因。
+      // agent 的自有字段名一并打印——不同宿主版本给的身份字段可能不同，靠它定案。
+      const agentId = typeof agent?.id === "string" ? agent.id : "-";
+      const agentKeys = agent && typeof agent === "object" ? Object.keys(agent).slice(0, 14).join(",") : "-";
+      const reqKeys = request && typeof request === "object" ? Object.keys(request).slice(0, 10).join(",") : "-";
+      const owners = bots.list().map((b) => {
+        const known = [...b.state.recordBySession.keys()];
+        const inRecord = known.includes(idFromAgent) ? "rec✓" : "rec✗";
+        const inChat = [...b.state.chatSession.values()].includes(idFromAgent) ? "chat✓" : "chat✗";
+        const sample = known.length > 0 ? known[known.length - 1]!.slice(0, 8) : "-";
+        return `${b.appId.slice(-4)}:${inRecord}/${inChat}/已知${known.length}(如 ${sample})`;
+      }).join(" | ");
       logger.info(
-        `[dsh-qqbot] 收到交互提问但不是 QQ 会话，交回界面（session=${sessionId || "-"} 问题数=${questions.length}）`,
+        "[dsh-qqbot] 收到交互提问但认不出是 QQ 会话，交回界面"
+        + `（agent.sessionId=${idFromAgent || "-"} agent.id=${agentId}`
+        + ` agent键=[${agentKeys}] 请求键=[${reqKeys}]`
+        + ` 机器人数=${bots.list().length} ${owners || "-"}）`,
       );
       return next();
     }
@@ -699,8 +740,11 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       return skipAnswer(questions);
     }
   };
-  (ctx as unknown as { on?: (name: string, fn: unknown) => unknown })
-    .on?.("user-questions/request", onUserQuestionRequest);
+  // 必须 prepend：宿主 Web 回答者以普通 listener 注册在同一 waterfall 上，
+  // 普通注册排在它后面会被它抢先认领——提问就渲染到网页，QQ 侧等到超时。
+  // 抢到最前面后：能认出 QQ 会话就直接认领（绝不 next），认不出才 next() 交回网页。
+  (ctx as unknown as { on?: (name: string, fn: unknown, options?: unknown) => unknown })
+    .on?.("user-questions/request", onUserQuestionRequest, { prepend: true });
 
   /**
    * 把 webhook 运行时接入消息链路：注册规则后，onEvent 才会把 QQ 事件分发进会话。

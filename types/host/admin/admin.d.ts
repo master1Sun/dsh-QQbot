@@ -37,6 +37,19 @@ export interface AdminServiceContext {
             label: string;
         }>;
     }>;
+    /**
+     * 宿主权限 Preset 目录（ctx.permissionPresets 服务：catalog()）——「工作区权限」下拉的数据源。
+     * items 是「沙箱模式 + 审批策略」组合（如 read-only / workspace-write / danger-full-access / auto），
+     * defaultPreset 是配置留空时新会话真正生效的那个。
+     */
+    listPermissionPresets?: () => Promise<{
+        defaultPreset: string;
+        items: Array<{
+            id: string;
+            label: string;
+            description?: string;
+        }>;
+    }>;
     /** AI 群规审核服务（配置读写 / 日志；设置页「AI 群规审核」区使用）。 */
     moderation?: ModerationService;
     /** 入群 AI 自动审批服务（配置读写 / 执行 / 日志）。 */

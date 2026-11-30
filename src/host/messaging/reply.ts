@@ -30,7 +30,7 @@ import { tr } from "../../shared/reply-i18n.js";
 import { SILENT_MARKER, isSilentReply, type PassiveReplyRecord } from "../../shared/types.js";
 import { configForGroup } from "../../shared/config.js";
 import { sanitizeOutgoingText } from "./sanitize.js";
-import { looksLikeMarkdown, isSensitiveFilePath } from "./format.js";
+import { isSensitiveFilePath } from "./format.js";
 import { synthesizeSpeech } from "./voice.js";
 import {
   appendAssistantText,
@@ -211,9 +211,9 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
         logger.warn("[dsh-qqbot] 语音回复发送失败，回退文字回复:", error instanceof Error ? error.message : error);
       }
     }
-    // 排版：按**内容**决定这一片用不用 Markdown（模型写下的语法就是它的排版决定），
-    // 而不是全局一刀切——日常闲聊走纯文本更自然，代码/表格/清单才切 Markdown。
-    // markdownReply=false 时彻底不用；平台拒绝 Markdown 后本 turn 内不再尝试（见循环内）。
+    // 排版：完全由设置开关 markdownReply 决定——开就整条按 Markdown 发，关就整条纯文本。
+    // 不再按内容猜：内容里有没有 Markdown 语法不影响通道选择，避免「明明写了语法却没渲染」。
+    // 平台拒绝 Markdown 后本 turn 内不再尝试（见循环内）。
     let markdownAllowed = config.markdownReply;
     // 合成事件（定时任务）没有 msg_id → 整条回复走主动消息，消耗每日配额。
     // 但定时任务的额度已由调度层在触发时预扣 1 次，这里**不再逐片扣费**：
@@ -227,7 +227,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
       }
       if (isProactive && quota && !quotaPrepaid && !(await quota.tryConsume(1, bot.appId))) break;
       const seq = record.nextSeq++;
-      const wantMarkdown = markdownAllowed && looksLikeMarkdown(chunk);
+      const wantMarkdown = markdownAllowed;
       // withQuote=true：被动回复（msg_id + msgSeq）同传引用卡片（message_reference=REFIDX）；
       // false：普通被动回复（msg_id，无卡片）。
       const sendOnce = (withQuote: boolean) =>
@@ -263,12 +263,11 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
           result = await sendOnce(false);
         }
         // 平台拒绝 Markdown 后，后续分片直接走纯文本（少一次注定失败的请求）。
-        // 只在「这次确实要了 Markdown」时降级：否则会把按内容判定走的纯文本误判成平台拒绝。
         if (wantMarkdown && result.mode === "text") markdownAllowed = false;
         // 诊断日志：与手机端「两条重复内容」表现精确关联（每次实际 API 调用一行）。
         logger.info(
           `[dsh-qqbot] 已发送 chat=${record.chatKey} seq=${seq} 通道=${channel} 格式=${result.mode} `
-          + `按内容要MD=${wantMarkdown ? "y" : "n"} 消息id=${result.id ?? "-"}`,
+          + `要MD=${wantMarkdown ? "y" : "n"} 消息id=${result.id ?? "-"}`,
         );
         // 记录自己发出的消息 id（供表情撤回 / /撤回 命令使用）。
         if (result.id) rememberSent(bot.state, record.chatKey, result.id);

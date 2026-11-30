@@ -15,7 +15,7 @@
  *  - 设置界面：dsh 设置页「QQ 机器人」（connection.rpc 通道）。
  */
 import type { Context } from "@deepseek-ai/cordis";
-import type { QqbotConfig } from "../shared/config.js";
+import { type QqbotConfig } from "../shared/config.js";
 export declare const name = "qqbot";
 export declare const inject: string[];
 export declare function apply(ctx: Context, entryConfig: Partial<QqbotConfig>): Promise<() => Promise<void>>;

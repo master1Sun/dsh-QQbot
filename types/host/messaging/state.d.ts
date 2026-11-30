@@ -1,7 +1,7 @@
 /**
  * 共享运行状态与辅助操作（去重、群全量消息缓冲、被动回复记录绑定）。
  */
-import type { BotState, GroupBufferEntry, PassiveReplyRecord } from "../../shared/types.js";
+import type { BotState, GroupBufferEntry, PassiveReplyRecord, ReplyTarget, TurnSendState } from "../../shared/types.js";
 import { type ReplyLocale } from "../../shared/reply-i18n.js";
 export declare function createBotState(): BotState;
 export declare function markIncoming(state: BotState, group: string, sender: string, content: string, now?: number): boolean;
@@ -32,12 +32,63 @@ export declare function enqueueRecord(state: BotState, sessionId: string, record
 export declare function dequeueRecord(state: BotState, sessionId: string): PassiveReplyRecord | null;
 /** 清空某会话的待回复记录队列（/new 解绑等场景）。 */
 export declare function clearRecordQueue(state: BotState, sessionId: string): void;
+/**
+ * 由会话 id 反查它对应的 QQ 聊天（群 / 单聊）。
+ * 优先用仍在的被动回复记录；记录已被消费（如 /new 之后）时用 chatSession 反查聊天键。
+ * 供「交互提问转 QQ」「交付文件自动发送」这类**不是回复泵主路径**的场景定位目标聊天。
+ */
+export declare function resolveChatTarget(state: BotState, sessionId: string): ReplyTarget | null;
+/** 读取（不出队）最早入队、尚未回复的记录；队列空时回退到该会话最近一条。 */
+export declare function peekRecord(state: BotState, sessionId: string): PassiveReplyRecord | null;
+/**
+ * 按对象身份把一条记录从队列里移除（返回是否移除成功）。
+ * 「边生成边发」已用掉这条记录，turn/end 需复用同一条：按身份移除可保证
+ * recordQueue 仍与 turn 顺序一一对应，不会误出队别条消息的记录。
+ */
+export declare function removeRecord(state: BotState, sessionId: string, record: PassiveReplyRecord): boolean;
 /** 绑定 deliveryId 与会话：此后该会话的助手回复发回 QQ。 */
 export declare function bindSession(state: BotState, deliveryId: string, sessionId: string): PassiveReplyRecord | null;
 /** 记录一条助手文本到 (sessionId, turn)；返回是否为该 turn 的首个分片。 */
 export declare function appendAssistantText(state: BotState, sessionId: string, turn: number, text: string): boolean;
 /** 取并清理某会话某 turn 的文本；若无文本返回 null。 */
 export declare function takeTurnText(state: BotState, sessionId: string, turn: number): string | null;
+/** 读取（不清理）某会话某 turn 已收集的文本；无则 null。 */
+export declare function peekTurnText(state: BotState, sessionId: string, turn: number): string | null;
+/** 覆盖写回某会话某 turn 的文本（提前发送后回写剩余内容）；空则清理该 turn。 */
+export declare function setTurnText(state: BotState, sessionId: string, turn: number, text: string): void;
+/**
+ * 取/建本 turn 的发送状态；first=true 表示这是本 turn 的第一次发送
+ * （引用卡片只挂第一条，后续分段不重复挂引用）。
+ */
+export declare function beginTurnSend(state: BotState, sessionId: string, turn: number, record: PassiveReplyRecord): {
+    record: PassiveReplyRecord;
+    first: boolean;
+};
+/** 取并清理本 turn 的发送状态（turn/end 消费）；无则 null。 */
+export declare function takeTurnSend(state: BotState, sessionId: string, turn: number): TurnSendState | null;
+/**
+ * 取「可以立刻发出去」的前缀（「边生成边发」的关键）。
+ *
+ * 在 maxChars 预算内取**最靠后的安全边界**（段落 → 换行 → 句末标点 → 空格）作为切点，
+ * 返回 head 与剩余 rest；累计字数不足 minChars、或找不到安全切点时返回 null
+ * （回退到 turn/end 走既有的整条分片发送）。
+ *
+ * 与 chunkReply 的 findCut 刻意不同：findCut 的阈值按 budget 的百分比取（为的是「尽量贴满
+ * 一片」），用在提前发送上会导致「350 字的段落边界落在 1000 字预算的 40% 以下」而被判为
+ * 无边界 → 永远发不出去。这里改判：只要边界不早于 minChars 就接受，取最靠后的那个。
+ *
+ * 两道安全约束（每个候选切点都独立校验，不满足则退到更早的候选）：
+ *  - head 不能停在未闭合的代码块里（否则单条消息里是残缺的 ``` 块）；
+ *  - 不能把 URL 劈成两半（切点后紧跟非空白，说明 URL 还在继续）。
+ * 另外不加「还有约 N 字未发送」的截断提示——剩余内容稍后会继续发，不是被丢弃。
+ */
+export declare function takeFlushablePrefix(text: string, { minChars, maxChars }: {
+    minChars: number;
+    maxChars: number;
+}): {
+    head: string;
+    rest: string;
+} | null;
 /**
  * 把长回复切成不超过 maxChars 的多片。
  *

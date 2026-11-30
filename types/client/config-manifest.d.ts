@@ -1,16 +1,3 @@
-/**
- * 配置清单字段元数据（客户端专用，纯数据 + 校验函数）。
- *
- * 用途：
- *  1) 「配置清单」弹窗里列出当前机器人所有可配置字段，按用途分组，逐字段给出帮助说明；
- *  2) 保存前对用户编辑的 JSON 做「格式 / 类型 / 取值」三层校验，精确指出哪个字段错在哪。
- *
- * 字段集合必须与宿主 BOT_CONFIG_FIELDS（src/host/infra/store-file.ts）保持一致——
- * 那里定义了 config.get 会回读、config.save 会写回的全部字段。凭据类字段
- * （appId/appSecret/source/credentialSource/adminToken）不在其中，因此不 exposed。
- *
- * 帮助文案用 zh/en 二元组，渲染时按当前语言选取（避免模块级 t() 冻结语言）。
- */
 export type FieldType = "string" | "number" | "boolean" | "string[]" | "enum" | "object";
 export interface ConfigFieldMeta {
     key: string;

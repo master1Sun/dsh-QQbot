@@ -5,6 +5,7 @@ import { SelfOpenidStore } from "./messaging/self-id.js";
 import { UserProfileStore } from "./messaging/user-profile.js";
 import { TypingKeeper } from "./messaging/typing.js";
 import { ApprovalManager } from "./messaging/approval.js";
+import { UserQuestionBridge } from "./messaging/user-question.js";
 import { QqApiClient } from "./qq/api.js";
 import { QqWsSource, type WsStatus } from "./qq/ws.js";
 import { type QqbotConfig } from "../shared/config.js";
@@ -27,6 +28,11 @@ export interface BotRuntime {
     typing: TypingKeeper;
     /** 按钮审批管理器：qqbot_request_approval 工具发按钮消息等点击，INTERACTION_CREATE 回调唤醒。 */
     approvals: ApprovalManager;
+    /**
+     * 交互提问桥：把 DSH 的 ask_user_question 选择转到 QQ 侧（按钮 + 超时按跳过），
+     * 避免 Agent 界面的选项卡在 QQ 会话里无人可点、把 turn 挂死。
+     */
+    questions: UserQuestionBridge;
     archiver: Archiver;
     /**
      * 引用索引（REFIDX → 原文）：用户引用别人消息时，平台只给索引键不给原文，

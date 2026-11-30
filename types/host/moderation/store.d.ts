@@ -3,6 +3,11 @@ import { type EscalationSettings } from "../../shared/moderation-escalation.js";
 export declare const MODERATION_CATEGORIES: readonly ["illegal", "porn_gamble", "abuse", "ad_spam", "flood"];
 export type ModerationCategory = (typeof MODERATION_CATEGORIES)[number];
 export type MuteLevel = "none" | "light" | "medium" | "severe";
+/** 全局禁言时长范围（分钟，含端点）。具体时长由判定方按严重程度在此范围内决定。 */
+export interface MuteDurationRange {
+    min: number;
+    max: number;
+}
 /** 单群审核配置。缺省字段在 normalize 时补齐。 */
 export interface ModerationConfig extends EscalationSettings {
     enabled: boolean;
@@ -10,16 +15,12 @@ export interface ModerationConfig extends EscalationSettings {
     categories: string[];
     /** 用户自定义群规（自然语言，逐条）。 */
     rules: string[];
-    /** 三级禁言时长（分钟）；严重级上限 43200（30 天，平台限制）。 */
-    durations: {
-        light: number;
-        medium: number;
-        severe: number;
-    };
+    /** 全局禁言时长范围（分钟，上限 43200＝30 天平台限制）；具体时长按严重程度在范围内取值。 */
+    durations: MuteDurationRange;
     /** 免审成员 openid（命中直接跳过，不调模型）。 */
     whitelist: string[];
-    /** 判定尺度：lenient 宽松（默认，只判明确违规）/ normal 标准 / strict 严格。 */
-    strictness: "lenient" | "normal" | "strict";
+    /** 判定尺度：固定宽松（只判明确违规）；保留字段兼容旧配置。 */
+    strictness: "lenient";
     /** 累进窗口天数：连续 N 天无新违规即从第 1 次重算（默认 30）。 */
     strikeWindowDays: number;
 }
@@ -66,7 +67,7 @@ export declare const MUTE_CAP_MINUTES = 43200;
 export declare function modKey(appId: string, groupId: string): string;
 /** 累进违规键：机器人 + 群 + 成员，成员之间互不影响。 */
 export declare function strikeKey(appId: string, groupId: string, sender: string): string;
-/** 默认配置：审核关闭、启用全部内置分类、三级时长 10 分钟 / 1 天 / 30 天，叠加惩罚沿用旧行为。 */
+/** 默认配置：审核关闭、启用全部内置分类、禁言范围 10 分钟–30 天，叠加惩罚沿用旧行为。 */
 export declare function defaultConfig(): ModerationConfig;
 /** 归一化单群配置（容错：非法字段回退默认）。导出供「规则自测」复用草稿配置。 */
 export declare function normalizeConfig(raw: unknown): ModerationConfig;

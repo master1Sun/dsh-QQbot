@@ -15,6 +15,10 @@ export interface ArchiveRecord {
     sessionId?: string;
     /** 附加说明（过滤判定、错误等）。 */
     note?: string;
+    /** 平台消息 id（入站时写入），撤回事件据此关联回原消息打标记。 */
+    messageId?: string;
+    /** 该消息已被撤回：原文仍保留，仅打标记供 UI 显示提示。 */
+    recalled?: boolean;
     /** 随消息落地的图片（本地副本；平台原始 URL 有时效，故落地保存）。 */
     media?: ArchivedMedia[];
     /** 未保存的附件及原因（诊断用：平台无地址 / 语音 / 超限 / 下载失败等）。 */
@@ -35,6 +39,18 @@ export declare class Archiver {
     #private;
     constructor(enabled: () => boolean, logger: Logger, bot?: string);
     append(record: ArchiveRecord): Promise<void>;
+    /**
+     * 给已归档的原消息打「已撤回」标记：按 messageId 在该会话的各月份文件里定位，
+     * 命中则重写该行加上 recalled:true（原文与其它字段原样保留）。
+     * 返回是否命中至少一条。多机器人共享会话文件时按本机器人归属过滤。
+     *
+     * 撤回事件可能早于原消息的异步归档落盘（媒体下载慢），故不做重试；调用方在
+     * 未命中时自行补一条带撤回提示的记录，避免归档里丢掉这次撤回轨迹。
+     */
+    markRecalled(opts: {
+        chat: string;
+        messageId: string;
+    }): Promise<boolean>;
     /**
      * 写入一条带媒体的记录：先把媒体落地到本地，再连同 media 一起落盘。
      *

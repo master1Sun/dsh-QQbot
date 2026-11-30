@@ -54,6 +54,17 @@ export declare const presetOptions: (list: Array<{
     id: string;
     label: string;
 }>) => Option[];
+/**
+ * 工作区权限选项：首项「跟随宿主默认（<生效项>）」，其后是宿主权限 Preset 目录。
+ * 与 Agent preset 一样，只有 label 恰好等于 id（宿主没给名称）时才套本地化译名。
+ *
+ * 目录为空时回落到官方默认三项：客户端刚更新、宿主还没重载（catalogs 仍是旧实现）
+ * 这一瞬时状态下，下拉也不该只剩「跟随宿主默认」一个选项。
+ */
+export declare const permissionOptions: (list: Array<{
+    id: string;
+    label: string;
+}>, defaultPreset?: string) => Option[];
 /** 弹窗编辑表单行：标签 + 控件 + 提示（提示写清「怎么填、影响什么」）。 */
 export declare function editRow(label: string, hint: string, control: any): React.DetailedReactHTMLElement<React.InputHTMLAttributes<HTMLInputElement>, HTMLInputElement>;
 export interface ConfirmOptions {

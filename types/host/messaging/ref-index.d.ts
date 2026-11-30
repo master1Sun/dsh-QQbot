@@ -48,7 +48,8 @@ export declare class RefIndex {
     resolve(idx: string): RefIndexEntry | null;
     /**
      * 列出某个聊天最近「可作为被动回复凭证」的消息。
-     * 条件：chat 匹配、有 msgId、入库时间不早于 sinceMs（默认 5 分钟内）、非机器人自己发的。
+     * 条件：chat 匹配、有 msgId、入库时间不早于 sinceMs（默认取该聊天的被动回复窗口，
+     * 单聊 / 群聊均为 60 分钟，见 shared/passive-reply）、非机器人自己发的。
      * 按入库时间倒序，最多 limit 条。供图文卡片等主动发送受限时选用被动回复。
      */
     recentByChat(chat: string, limit?: number, sinceMs?: number): RefIndexEntry[];
