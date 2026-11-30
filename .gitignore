@@ -7,3 +7,4 @@ scripts/tmp/
 /lib/cli.js
 # 工具生成的项目统计快照，非源码
 /.dsh-project-stats/
+releases/
