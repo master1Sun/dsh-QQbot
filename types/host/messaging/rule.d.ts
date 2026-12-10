@@ -19,7 +19,7 @@ export interface QqRuleContext {
     /** AI 群规审核服务（群级开关开启时审消息并按等级禁言）。 */
     moderation?: ModerationService;
     logger: Pick<Console, "info" | "warn" | "error">;
-    /** webhook 规则 id 构造器（来自 @deepseek-ai/dsh-webhook；运行时有值时由宿主注入）。 */
+    /** webhook 规则 id 构造器（宿主运行时提供）。 */
     WebhookRuleId?: (name: string) => string;
 }
 export declare function createQqRule({ resolveBot, agents, schedules, memory, quota, moderation, logger, WebhookRuleId, }: QqRuleContext): WebhookRule<"qq">;

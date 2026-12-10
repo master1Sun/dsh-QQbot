@@ -20,6 +20,7 @@ import { createAdminService } from "./admin/admin.js";
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { QrLoginManager } from "./qq/qr-login.js";
 import { createQqRule } from "./messaging/rule.js";
+import { QqWebhookRuntime, webhookRuleId } from "./webhook-runtime.js";
 import { resolveChatTarget } from "./messaging/state.js";
 import { ModerationService } from "./moderation/service.js";
 import { JoinApprovalService } from "./join-approval/service.js";
@@ -73,31 +74,28 @@ interface QqAgentRegistry {
   get(id: string): import("@deepseek-ai/dsh-agent").Agent | undefined;
 }
 
-/** webhook 运行时（@deepseek-ai/dsh-webhook 提供的 ctx.webhookRuntime）。 */
+/** webhook 运行时（宿主或插件内置的 ctx.webhookRuntime）。 */
 interface WebhookRuntimeLike {
   register(rule: unknown): (() => void | Promise<void>) | Promise<() => void | Promise<void>>;
   dispatch(delivery: unknown): void;
 }
 
-/**
- * webhook 运行时 + 规则 id 构造器（来自可选 peer @deepseek-ai/dsh-webhook）。
- * 二者解耦：即使只拿到运行时、拿不到 WebhookRuleId 导出，也尽量返回运行时。
- */
+/** webhook 运行时 + 规则 id 构造器（优先宿主服务，缺失时用插件内置实现）。 */
 interface WebhookRuntimeBundle {
   runtime: WebhookRuntimeLike;
-  WebhookRuleId?: (name: string) => string;
+  WebhookRuleId: (name: string) => string;
 }
 
-/** 已对某个 context 动态注册过 WebhookRuntime：重试时只等它就绪，避免重复创建同名 Service。 */
+/** 已对某个 context 动态注册过运行时：重试时只等它就绪，避免重复创建同名 Service。 */
 const pluginAttempted = new WeakSet<object>();
 
 /**
  * 取 webhook 运行时：
- *  1. 宿主已启用 @deepseek-ai/dsh-webhook → 直接用；
- *  2. 否则尝试自行加载它（该包是可选 peer，未安装时只警告）；
- *  3. 都拿不到 → 返回 null，插件以「无会话」降级模式运行（设置界面与 HTTP 端点仍可用）。
+ *  1. 宿主已启用 @deepseek-ai/dsh-webhook → 直接用它的服务；
+ *  2. 否则动态注册插件内置的等价运行时（不再依赖外部包，宿主升级也不会丢）；
+ *  3. 内置注册失败 → 返回 null，插件以「无会话」降级模式运行（设置界面与 HTTP 端点仍可用）。
  *
- * quiet=true 用于后台重试：包仍缺失时不重复刷日志，首次调用已给出完整修复指引。
+ * quiet=true 用于后台重试：首次调用已给出完整日志，重试时只静默等待服务就绪。
  */
 async function resolveWebhookRuntime(
   ctx: Context,
@@ -108,57 +106,29 @@ async function resolveWebhookRuntime(
     get?(name: string, strict?: boolean): unknown;
     plugin?(entry: unknown): unknown;
   };
-  // 单独取 WebhookRuleId 导出（构造规则 id 用）；失败时只返回 undefined，不影响运行时。
-  const loadRuleId = async (): Promise<((name: string) => string) | undefined> => {
-    try {
-      const mod = await import("@deepseek-ai/dsh-webhook") as { WebhookRuleId?: (name: string) => string };
-      return mod.WebhookRuleId;
-    } catch {
-      return undefined;
-    }
-  };
   const existing = host.get?.("webhookRuntime", false);
-  if (existing) {
-    return { runtime: existing as WebhookRuntimeLike, WebhookRuleId: await loadRuleId() };
+  if (existing) return { runtime: existing as WebhookRuntimeLike, WebhookRuleId: webhookRuleId };
+
+  // 不 await fiber：若注入依赖晚到，await 会把整个 apply 卡死。
+  // 只动态注册一次，之后靠轮询与后台重试等服务就绪。
+  if (!pluginAttempted.has(ctx) && typeof host.plugin === "function") {
+    pluginAttempted.add(ctx);
+    void Promise.resolve(host.plugin(QqWebhookRuntime)).catch((error) => {
+      if (!options.quiet) logger.warn("[dsh-qqbot] 注册内置 webhook 运行时失败:", error);
+    });
   }
-  try {
-    const mod = await import("@deepseek-ai/dsh-webhook") as {
-      WebhookRuntime?: unknown;
-      default?: unknown;
-      WebhookRuleId?: (name: string) => string;
-    };
-    const Runtime = mod.WebhookRuntime ?? mod.default;
-    if (typeof Runtime !== "function") return null;
-    // 不 await fiber：若它的 inject 依赖晚到，await 会把整个 apply 卡死。
-    // 只动态注册一次，之后靠下面的轮询与后台重试等服务就绪。
-    if (!pluginAttempted.has(ctx) && typeof host.plugin === "function") {
-      pluginAttempted.add(ctx);
-      void Promise.resolve(host.plugin(Runtime)).catch((error) => {
-        if (!options.quiet) logger.warn("[dsh-qqbot] 动态注册 webhook 运行时失败:", error);
-      });
-    }
-    for (let i = 0; i < 20; i += 1) {
-      const loaded = host.get?.("webhookRuntime", false);
-      if (loaded) {
-        return {
-          runtime: loaded as WebhookRuntimeLike,
-          WebhookRuleId: mod.WebhookRuleId ?? await loadRuleId(),
-        };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    return null;
-  } catch (error) {
-    if (!options.quiet) {
-      logger.error(
-        "[dsh-qqbot] 无法加载 @deepseek-ai/dsh-webhook，QQ 消息将被丢弃（不会创建会话、不会回复）。"
-        + "请安装与宿主 dsh 同版本的 @deepseek-ai/dsh-webhook 并重启 dsh web；"
-        + "可用 GET /qqbot/status 的 runtimeReady 确认状态。",
-        error,
-      );
-    }
-    return null;
+  for (let i = 0; i < 20; i += 1) {
+    const loaded = host.get?.("webhookRuntime", false);
+    if (loaded) return { runtime: loaded as WebhookRuntimeLike, WebhookRuleId: webhookRuleId };
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  if (!options.quiet) {
+    logger.error(
+      "[dsh-qqbot] 内置 webhook 运行时未能就绪，QQ 消息将被丢弃（不会创建会话、不会回复）。"
+      + "请重启 dsh web；可用 GET /qqbot/status 的 runtimeReady 确认状态。",
+    );
+  }
+  return null;
 }
 
 export const inject = ["connection", "webServer", "agents", "agentPresets", "permissionPresets"];
@@ -526,8 +496,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
           runtimeDropWarnAt = Date.now();
           logger.error(
             "[dsh-qqbot] webhook 运行时不可用，收到的 QQ 消息已被丢弃（不会创建会话、不会回复）。"
-            + "请安装与宿主同版本的 @deepseek-ai/dsh-webhook 并重启 dsh web；"
-            + "详见 GET /qqbot/status 的 runtimeReady。"
+            + "请重启 dsh web；详见 GET /qqbot/status 的 runtimeReady。"
           );
         }
         return;
@@ -777,7 +746,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
 
   /**
    * 运行时缺失时后台自愈：每 5s 静默重试，最多 5 分钟。
-   * 覆盖「宿主升级丢了 dsh-webhook」「宿主服务比本插件晚就绪」两类场景；
+   * 覆盖「内置运行时注入依赖晚到」「宿主服务尚未就绪」两类场景；
    * 成功后自动注册规则并通知设置页刷新状态，无需重启 dsh web。
    */
   const startRuntimeRetry = (): void => {
@@ -790,7 +759,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
         if (!runtime) {
           logger.warn(
             "[dsh-qqbot] webhook 运行时重试已停止（5 分钟仍未就绪）。"
-            + "请安装与宿主同版本的 @deepseek-ai/dsh-webhook 后重启 dsh web。"
+            + "请重启 dsh web 后重试。"
           );
         }
         return;
@@ -820,7 +789,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
   } else {
     logger.warn(
       "[dsh-qqbot] 降级运行：webhook 运行时不可用，QQ 消息不会创建会话。"
-      + "请在宿主中启用/安装 @deepseek-ai/dsh-webhook（与 dsh 同版本）；后台会自动重试。"
+      + "插件内置了运行时，请重启 dsh web 后重试；后台也会自动重试。"
       + "设置界面与 /qqbot/status 仍可用。"
     );
     startRuntimeRetry();

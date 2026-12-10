@@ -114,7 +114,7 @@ export const cn: Readonly<Record<string, string>> = Object.freeze({
   "status.localTimeZone": "本机时区",
   "status.configuredBots": "已配置机器人（{0}）",
   "runtime.disabled": "会话运行时未就绪：QQ 消息会被直接丢弃，不会创建会话，也不会回复。",
-  "runtime.disabledHint": "通常是宿主 dsh 升级后缺少 @deepseek-ai/dsh-webhook。请安装与宿主同版本的该插件并重启 dsh web；插件也会后台自动重试。可在终端执行 curl http://127.0.0.1:3080/qqbot/status 查看 runtimeReady。",
+  "runtime.disabledHint": "插件内置了会话运行时，请重启 dsh web 后重试；后台也会自动重试。可在终端执行 curl http://127.0.0.1:3080/qqbot/status 查看 runtimeReady。",
   "runtime.recheck": "重新检查",
 
   // ── list ──
@@ -1959,7 +1959,7 @@ export const en: Readonly<Record<string, string>> = Object.freeze({
   "status.localTimeZone": "Local time zone",
   "status.configuredBots": "Configured bots ({0})",
   "runtime.disabled": "Session runtime unavailable: incoming QQ messages are dropped — no sessions and no replies.",
-  "runtime.disabledHint": "Usually the host dsh upgrade removed @deepseek-ai/dsh-webhook. Install the version matching your dsh host and restart dsh web; the plugin also retries in the background. Check runtimeReady via curl http://127.0.0.1:3080/qqbot/status.",
+  "runtime.disabledHint": "This plugin includes the session runtime. Restart dsh web and try again; it also retries in the background. Check runtimeReady via curl http://127.0.0.1:3080/qqbot/status.",
   "runtime.recheck": "Recheck",
 
   // ── list ──

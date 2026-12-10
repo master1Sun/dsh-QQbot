@@ -6,7 +6,7 @@
  *  3. 命令（/help /new /stop /steer /status /session /定时）最先处理（含群全量消息），
  *     命中即直接执行并反馈；未知命令直接提示，均不进入 AI 会话。
  *  4. 会话复用：聊天键已绑定且 Agent 存活时走 agent.followup() 续写同一会话；
- *     否则返回 WebhookSessionRequest 由 dsh-webhook 创建新会话，reply pump 完成绑定。
+ *     否则返回 WebhookSessionRequest 由 webhook 运行时创建新会话，reply pump 完成绑定。
  *
  * 每个机器人的配置、消息缓冲、冷却、会话绑定、回复客户端都是独立的；
  * 同群里多个机器人会各自判定、各自回复——互不共享上下文，也互不抑制。
@@ -59,7 +59,7 @@ export interface QqRuleContext {
   /** AI 群规审核服务（群级开关开启时审消息并按等级禁言）。 */
   moderation?: ModerationService;
   logger: Pick<Console, "info" | "warn" | "error">;
-  /** webhook 规则 id 构造器（来自 @deepseek-ai/dsh-webhook；运行时有值时由宿主注入）。 */
+  /** webhook 规则 id 构造器（宿主运行时提供）。 */
   WebhookRuleId?: (name: string) => string;
 }
 
@@ -369,8 +369,7 @@ export function createQqRule({
    * 命中结论也能让第二条一并按违规阻断回复（否则它会漏过去回复违规内容）。
    */
   const moderationSeen = new Map<string, { at: number; promise: Promise<boolean> }>();
-  // WebhookRuleId 来自可选 peer @deepseek-ai/dsh-webhook；缺失时退化为原样 id，
-  // 保证运行时不可用时规则仍可构造（插件整体已降级运行）。
+  // 规则 id 默认就是原样字符串；宿主提供品牌构造器时沿用宿主的形态。
   const makeRuleId = WebhookRuleId ?? ((name: string) => name);
   return {
     id: makeRuleId("dsh-qqbot:messages"),
