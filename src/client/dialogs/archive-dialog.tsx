@@ -302,6 +302,8 @@ export function ArchiveDialog(props: {
   rpcCall: RpcCall;
   /** 当前详情机器人（归档记录按机器人过滤）。 */
   detailAppId: string;
+  /** 内嵌到设置页右侧内容区（不显示遮罩）。 */
+  embedded?: boolean;
   onClose: () => void;
 }) {
   const { rpcCall, detailAppId, onClose } = props;
@@ -614,13 +616,27 @@ export function ArchiveDialog(props: {
     else monthGroups.push({ month: m, items: [r] });
   }
 
-  return h("div", { className: "qbot-modalOverlay" },
-    h("div", { className: "qbot-modal qbot-modalWide", role: "dialog", "aria-modal": "true", "aria-label": t("archive.tab") },
+  return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },
+    h("div", {
+      ...(props.embedded
+        ? { className: "qbot-modal qbot-modalWide is-embedded", role: "dialog", "aria-label": t("archive.tab") }
+        : { className: "qbot-modal qbot-modalWide", role: "dialog", "aria-modal": "true", "aria-label": t("archive.tab") }),
+    },
       h("div", { className: "qbot-modalHead" },
         h("div", null,
           h("strong", null, t("archive.tab")),
           h("p", null, t("archive.subtitle2"))),
-        h("button", { className: "qbot-modalClose", type: "button", "aria-label": t("common.close"), onClick: onClose }, "×")),
+        // 内嵌成右栏视图后没有「关闭」可言：换顶部 tab 就离开，× 只在真正弹窗形态下渲染；
+        // 刷新原本吊在底栏（页面底部一片白里就它一个按钮），这里挪到标题行右侧，
+        // 底栏随之整个不再渲染——归档才像页面的一部分，而不是贴进来的弹窗。
+        props.embedded
+          ? h("button", {
+              className: "qbot-btn",
+              type: "button",
+              disabled: loadingChats || loadingRecords,
+              onClick: () => void loadChats(active?.key ?? "", active?.month ?? ""),
+            }, t("common.refresh"))
+          : h("button", { className: "qbot-modalClose", type: "button", "aria-label": t("common.close"), onClick: onClose }, "×")),
       error
         ? h("div", { className: "qbot-modalAlert", role: "alert" }, error)
         : null,
@@ -810,11 +826,14 @@ export function ArchiveDialog(props: {
                       h("button", { type: "button", className: "qbot-archFootLink", disabled: loadingRecords, onClick: () => setVisibleCount(matched.length) }, t("archive.showAll")))
                   : null)
             : null)),
-      h("div", { className: "qbot-modalFoot" },
-        h("span", { className: "qbot-hint" }, ""),
-        h("div", { className: "qbot-viewActions" },
-          h("button", { className: "qbot-btn", type: "button", disabled: loadingChats || loadingRecords, onClick: () => void loadChats(active?.key ?? "", active?.month ?? "") }, t("common.refresh")),
-          h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: onClose }, t("common.close"))))));
+      // 底栏只在弹窗形态下出现（刷新已经并进标题行，内嵌形态没有底栏）
+      props.embedded
+        ? null
+        : h("div", { className: "qbot-modalFoot" },
+            h("span", { className: "qbot-hint" }, ""),
+            h("div", { className: "qbot-viewActions" },
+              h("button", { className: "qbot-btn", type: "button", disabled: loadingChats || loadingRecords, onClick: () => void loadChats(active?.key ?? "", active?.month ?? "") }, t("common.refresh")),
+              h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: onClose }, t("common.close"))))));
 }
 
 /** 左栏单个会话分组（会话头 + 其下月份）。 */

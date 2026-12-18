@@ -9,8 +9,7 @@ import * as React from "react";
 import type { RpcCall } from "./types.js";
 export declare function AddBotView(props: {
     rpcCall: RpcCall;
-    /** 顶部提示条（notice 由父组件持有，跨视图延续显示）。 */
-    notice: string;
+    /** 写入页面级提示（吸顶 toast 由设置页统一渲染）。 */
     setNotice: (text: string) => void;
     /** 接入成功（扫码确认或手动保存）：父组件刷新并跳转详情。 */
     onBotReady: (appId: string) => Promise<void> | void;

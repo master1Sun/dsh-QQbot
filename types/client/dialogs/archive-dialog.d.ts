@@ -12,5 +12,7 @@ export declare function ArchiveDialog(props: {
     rpcCall: RpcCall;
     /** 当前详情机器人（归档记录按机器人过滤）。 */
     detailAppId: string;
+    /** 内嵌到设置页右侧内容区（不显示遮罩）。 */
+    embedded?: boolean;
     onClose: () => void;
 }): React.DetailedReactHTMLElement<React.InputHTMLAttributes<HTMLInputElement>, HTMLInputElement>;

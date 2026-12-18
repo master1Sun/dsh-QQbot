@@ -85,6 +85,13 @@ export interface QqbotConfig {
   /** 回复优先用 QQ Markdown（msg_type=2），平台拒绝时逐条回退纯文本。 */
   markdownReply: boolean;
   /**
+   * 单聊流式回复：模型边写边把「当前全文」推给 QQ `stream_messages`
+   * （2026-07 官方公开的单聊接口），同一条气泡原地变长，等正文写完再补 DONE 帧。
+   * 平台只对单聊开放该接口；群聊仍是一次性分片发送（每段一条消息）。
+   * 开流后一帧都没成 / 平台不支持 / 入站消息超过 5 分钟 → 自动回退普通被动回复，内容不丢。
+   */
+  streamReply: boolean;
+  /**
    * 出站引用范围（仅群聊生效，单聊一律不引用）：off=不引用；at=仅群 @ 回复引用（避免群全量刷屏）；
    * all=群聊全部回复都引用。引用通过 QQ 原生 message_reference 渲染为可点击定位的引用卡片。
    * 引用卡片与被动回复凭证 msg_id 同传（2026-09 实测矩阵：仅 message_reference 的主动消息通道
@@ -355,6 +362,7 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     archiveMediaMaxVideoMB: clampInt(pick("archiveMediaMaxVideoMB"), 1, 2048, 64),
     archiveMediaMaxFileMB: clampInt(pick("archiveMediaMaxFileMB"), 1, 1024, 32),
     markdownReply: boolOr(pick("markdownReply"), true),
+    streamReply: boolOr(pick("streamReply"), true),
     quoteReply: oneOf(pick("quoteReply"), ["off", "at", "all"], "at"),
     quoteMaxChars: clampInt(pick("quoteMaxChars"), 20, 1000, 120),
     groupFullReply: boolOr(pick("groupFullReply"), true),

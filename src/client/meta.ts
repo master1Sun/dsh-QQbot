@@ -1,57 +1,28 @@
 /**
- * 设置项元数据（纯数据，无 UI 逻辑）：
- * 字段标签 / 数值项说明 / 开关定义 / 冷却时长候选与文案。
+ * 设置项元数据：标签 / 短说明 / 开关定义 / 冷却候选。
+ *
+ * 标签与短说明**不再在客户端手抄字段名**：字段的 labelKey/hintKey 写在
+ * shared/config-schema.ts 里，这里只做「渲染时按当前语言取文案」的转换。
+ * 为什么必须运行期取：模块加载早于宿主 setTranslator()/setLocale()，
+ * 顶层 t() 会冻结在默认中文。
  */
-
+import { CONFIG_FIELDS } from "../shared/config-schema.js";
 import { fmt, t } from "./i18n/index.js";
 
-/**
- * 以下三项必须在渲染时调用，不能在模块顶层求值成常量：
- * 模块加载早于宿主 setTranslator()/setLocale()，顶层 t() 会冻结在默认中文。
- */
+/** 设置行标题文案（只取声明了 labelKey 的字段）。 */
 export function fieldLabels(): Record<string, string> {
-  return {
-    workspacePath: t("session.workspace"),
-    agentPreset: t("session.preset"),
-    model: t("session.model"),
-    valueThreshold: t("tune.groupValueThreshold"),
-    atContextMessages: t("tune.atContext"),
-    groupCooldownMs: t("tune.minGroupInterval"),
-    senderCooldownMs: t("tune.sameSenderInterval"),
-    replyChunkChars: t("tune.chunkChars"),
-    maxRepliesPerMessage: t("tune.maxReplies"),
-    quoteMaxChars: t("policy.quoteLimit"),
-    quotaPerDay: t("quota.daily"),
-  };
+  const out: Record<string, string> = {};
+  for (const f of CONFIG_FIELDS) if (f.labelKey) out[f.key] = t(f.labelKey);
+  return out;
 }
 
-/** 数值项说明：写清「影响什么 + 什么时候生效」，配置界面直接展示。 */
+/** 设置行短说明（只取声明了 hintKey 的字段）。 */
 export function fieldHelp(): Record<string, string> {
-  return {
-    valueThreshold: t("tune.groupValueThresholdHint"),
-    atContextMessages: t("tune.atContextHint"),
-    groupCooldownMs: t("tune.minGroupIntervalHint"),
-    senderCooldownMs: t("tune.sameSenderIntervalHint"),
-    replyChunkChars: t("tune.chunkCharsHint"),
-    maxRepliesPerMessage: t("tune.maxRepliesHint"),
-    quoteMaxChars: t("policy.quoteLimitHint"),
-    quotaPerDay: t("quota.dailyHint"),
-  };
+  const out: Record<string, string> = {};
+  for (const f of CONFIG_FIELDS) if (f.hintKey) out[f.key] = t(f.hintKey);
+  return out;
 }
 
-/**
- * 开关项说明：逐条写清开启/关闭后的实际行为。
- *
- * 注意：以下配置项**刻意不出现在设置页**，只能通过 bots.json（配置文件）调整，
- * 界面不再提供开关（默认值见 shared/config.ts resolveConfig）：
- *   allowC2c（默认开）· markdownReply（默认开）· proactiveFallback（默认关）
- *   multimodalInbound（默认开）· welcomeEnabled（默认开）· reactionRecall（默认开）
- *   sanitizeReplies（默认开）· typingIndicator（默认开）· ttsReply（默认关）
- *   localPathWhitelist（默认关）· voiceTranscription（默认 note，平台转写）
- *   archiveEnabled（默认开）· memoryEnabled（默认开）· fileIngestion（默认开）
- * 另有以下**字段**（非开关）同样不出现在设置页：
- *   secretEnv（默认空，AppSecret 凭据引用）
- */
 export function switchDefs(): Array<{ key: string; label: string; desc: string; def: boolean }> {
   return [
     {
@@ -80,12 +51,8 @@ export function switchDefs(): Array<{ key: string; label: string; desc: string; 
       desc: t("feature.ssrfGuardHint"),
       def: true,
     },
-    {
-      key: "forceVerifyImage",
-      label: t("feature.forceVerifyImage"),
-      desc: t("feature.forceVerifyImageHint"),
-      def: false,
-    },
+    // forceVerifyImage（发图前先让平台做一次违规校验）同样只保留在 bots.json：
+    // 它是"图片老被平台拒发"时的应急开关，日常没人需要，放界面上只会让人犹豫该不该开。
   ];
 }
 

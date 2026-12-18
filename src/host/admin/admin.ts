@@ -12,14 +12,16 @@ import { homedir } from "node:os";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ModelOption } from "./catalogs.js";
+import type { AdminDeps } from "./deps.js";
+import { createPlatformHandlers } from "./handlers/platform.js";
+import { createGroupModHandlers } from "./handlers/group-mod.js";
+import { createArchiveHandlers } from "./handlers/archive.js";
+import { createScheduleHandlers } from "./handlers/schedule.js";
+import { createAiUpdateHandlers } from "./handlers/ai-update.js";
 import type { QrLoginManager } from "../qq/qr-login.js";
-import type { ScheduleStore, ScheduleEntry, Scheduler } from "../schedule/schedule.js";
+import type { ScheduleStore, Scheduler } from "../schedule/schedule.js";
 import type { ScriptGenerator } from "../schedule/script-gen.js";
-import { archiveStats, listArchiveChats, listArchiveDays, readArchiveChat, readArchiveDay, readArchiveRecords, removeArchiveChat, removeArchiveDay } from "../infra/archive.js";
-import { readArchivedMedia, type ArchiveMediaKind } from "../infra/archive-media.js";
-import { applyUpdate, checkUpdate } from "./updater.js";
 import { toShanghaiISO } from "../../shared/time.js";
-import { passiveWindowMsForChat } from "../../shared/passive-reply.js";
 import type { BotRuntimeManager, BotRuntime } from "../bots.js";
 import {
   patchBotConfig,
@@ -36,13 +38,11 @@ import type { QqbotConfig } from "../../shared/config.js";
 import { resolveConfig, stringifyModelSelection } from "../../shared/config.js";
 import type { ReplyTarget } from "../../shared/types.js";
 import type { ModerationService } from "../moderation/service.js";
-import { normalizeConfig } from "../moderation/store.js";
 import type { JoinApprovalService } from "../join-approval/service.js";
 import type { GuildModerationService } from "../guild-moderation/service.js";
 import type { GuildReplyService } from "../guild-reply/service.js";
 import type { GuildKeywordService } from "../guild-keyword-mod/service.js";
-import type { AiOpsService, AiOpsResult, AiOpsStats } from "../ai-ops/service.js";
-import type { AiEntity, AiScope } from "../ai-ops/catalog.js";
+import type { AiOpsService } from "../ai-ops/service.js";
 
 export interface AdminServiceContext {
   /** 多机器人运行时：所有按 appId 的查询 / 操作入口。 */
@@ -108,6 +108,7 @@ export function createAdminService(ctx: AdminServiceContext) {
       ws: { state: ws.state, lastConnectedAt: ws.lastConnectedAt, lastError: ws.lastError },
       counters: { ...bot.state.counters },
       daily: { ...bot.state.dailyReceived },
+      hourly: { ...bot.state.hourlyReceived },
       pendingReplies: bot.state.pending.size,
       boundSessions: bot.state.chatSession.size,
       groupBuffers: [...bot.state.groupBuffer.entries()].map(([openid, list]) => ({ openid, buffered: list.length })),
@@ -311,32 +312,6 @@ export function createAdminService(ctx: AdminServiceContext) {
     };
   };
 
-  /** 枚举可选工作区：~/.dsh/file 下的每个子目录都是一个 dsh 工作区。 */
-  const workspaceList = async () => {
-    const root = path.join(homedir(), ".dsh", "file");
-    const workspaces: Array<{ path: string; name: string }> = [];
-    try {
-      const dirents = await readdir(root, { withFileTypes: true });
-      for (const dirent of dirents) {
-        if (!dirent.isDirectory()) continue;
-        if (dirent.name.startsWith(".")) continue;
-        workspaces.push({ path: path.join(root, dirent.name), name: dirent.name });
-      }
-    } catch {
-      // 根目录不可读时仅返回默认项
-    }
-    workspaces.sort((a, b) => a.name.localeCompare(b.name));
-    const primary = bots.primary();
-    return {
-      ok: true,
-      data: {
-        current: primary?.config.workspacePath ?? root,
-        root,
-        workspaces: [{ path: root, name: "（默认工作区根目录）" }, ...workspaces],
-      },
-    };
-  };
-
   /**
    * 目录浏览：列出指定目录下的子文件夹（仅目录，不做任何写操作）。
    *
@@ -428,701 +403,18 @@ export function createAdminService(ctx: AdminServiceContext) {
 
   // ── 定时消息（全局 store，按 appId 归属机器人） ────────────────────────────────
 
-  const scheduleList = async (payload: { scope?: unknown; openid?: unknown; appId?: unknown; allBots?: unknown }) => {
-    const scope = payload.scope === "c2c" ? "c2c" : payload.scope === "group" ? "group" : null;
-    const openid = typeof payload.openid === "string" ? payload.openid.trim() : "";
-    const all = schedules.list();
-    // 机器人过滤：allBots=true 返回全部；否则默认只看「当前机器人」
-    // （条目未写 appId 时归属主机器人，与运行时 resolveBot 的兜底语义一致）。
-    let mine = all;
-    const effAppId = typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
-    if (payload.allBots !== true) {
-      mine = mine.filter((e: ScheduleEntry) => (e.appId ?? primaryAppId()) === effAppId);
-    }
-    if (scope && openid) mine = mine.filter((e: ScheduleEntry) => e.scope === scope && e.openid === openid);
-    // 上限按机器人配置解析（bots.json scheduleMaxPerChat，默认 15；allBots 视图回落主机器人）。
-    const maxPerChat = schedules.maxPerChat(payload.allBots === true ? undefined : effAppId);
-    return { ok: true, data: { schedules: mine, total: all.length, maxPerChat } };
-  };
-
-  const scheduleAdd = async (payload: Record<string, unknown>) => {
-    const appId = typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
-    // 传 id 时为编辑（ScheduleStore.add 保留原 id 与创建时间）。
-    const added = await schedules.add({
-      ...(typeof payload.id === "string" && payload.id ? { id: payload.id } : {}),
-      scope: String(payload.scope ?? ""),
-      openid: String(payload.openid ?? ""),
-      type: String(payload.type ?? ""),
-      time: typeof payload.time === "string" ? payload.time : undefined,
-      minutes: typeof payload.minutes === "number" ? payload.minutes : undefined,
-      cron: typeof payload.cron === "string" ? payload.cron : undefined,
-      tz: typeof payload.tz === "string" ? payload.tz : undefined,
-      at: typeof payload.at === "string" ? payload.at : undefined,
-      weekdays: Array.isArray(payload.weekdays) ? payload.weekdays.map((w) => Number(w)).filter((w) => Number.isFinite(w)) : undefined,
-      content: typeof payload.content === "string" ? payload.content : undefined,
-      command: typeof payload.command === "string" ? payload.command : undefined,
-      cwd: typeof payload.cwd === "string" ? payload.cwd : undefined,
-      timeoutMs: payload.timeoutMs === undefined ? undefined : Number(payload.timeoutMs),
-      env: payload.env && typeof payload.env === "object" && !Array.isArray(payload.env) ? payload.env as Record<string, string> : undefined,
-      resultMode: payload.resultMode === "ai" || payload.resultMode === "raw" ? payload.resultMode : undefined,
-      parsePrompt: typeof payload.parsePrompt === "string" ? payload.parsePrompt : undefined,
-      gate: typeof payload.gate === "string" ? payload.gate : undefined,
-      goal: typeof payload.goal === "string" ? payload.goal : undefined,
-      notifyWhen: typeof payload.notifyWhen === "string" ? payload.notifyWhen : undefined,
-      verify: typeof payload.verify === "boolean" ? payload.verify : undefined,
-      // @全体成员：与 text / group 任务的勾选框对应，漏传会导致保存后不生效。
-      atEveryone: typeof payload.atEveryone === "boolean" ? payload.atEveryone
-        : payload.atEveryone === "true" ? true
-          : payload.atEveryone === "false" ? false : undefined,
-      genPrompt: typeof payload.genPrompt === "string" ? payload.genPrompt : undefined,
-      tool: typeof payload.tool === "string" ? payload.tool : undefined,
-      args: payload.args && typeof payload.args === "object" && !Array.isArray(payload.args) ? payload.args as Record<string, unknown> : undefined,
-      createdBy: "settings",
-      appId,
-      ...(payload.mode === "ai" || payload.mode === "text" || payload.mode === "tool" ? { mode: payload.mode } : {}),
-      // 省略 enabled 时：新建=启用，编辑=保留原状态。
-      ...(typeof payload.enabled === "boolean" ? { enabled: payload.enabled } : {}),
-    });
-    if (added.ok) {
-      if (added.entry?.genStatus === "pending") scriptGen?.enqueue(added.entry);
-      return { ok: true, data: { schedule: added.entry } };
-    }
-    return { ok: false, error: added.error };
-  };
-
-  /** 启用 / 禁用（设置页行内开关）。 */
-  const scheduleSetEnabled = async (payload: { id?: unknown; enabled?: unknown }) => {
-    const id = typeof payload.id === "string" ? payload.id.trim() : "";
-    if (!id) return { ok: false, error: "缺少 id" };
-    if (typeof payload.enabled !== "boolean") return { ok: false, error: "enabled 必须是布尔值" };
-    const res = await schedules.setEnabled(id, payload.enabled);
-    if (!res.ok) return { ok: false, error: res.error };
-    // 重新启用时若脚本需要（重新）生成（新任务或上次生成失败被复位），交给后台生成器，
-    // 否则 genStatus=pending 的任务会一直排队、永远不执行。
-    if (res.entry?.genStatus === "pending") scriptGen?.enqueue(res.entry);
-    logger.info(`[dsh-qqbot] 定时任务 ${id} 已${payload.enabled ? "启用" : "禁用"}`);
-    return { ok: true, data: { schedule: res.entry } };
-  };
-
-  /** 测试执行一次（真实发送，但不计入主动消息配额、不改下次触发时间）。 */
-  const scheduleRunOnce = async (payload: { id?: unknown }) => {
-    const id = typeof payload.id === "string" ? payload.id.trim() : "";
-    if (!id) return { ok: false, error: "缺少 id" };
-    if (!ctx.scheduler) return { ok: false, error: "调度器不可用" };
-    const r = await ctx.scheduler.runOnce(id);
-    if (r.ok) return { ok: true, data: { message: r.message } };
-    return { ok: false, error: r.message };
-  };
-
-  const scheduleRemove = async (payload: { scope?: unknown; openid?: unknown; id?: unknown; index?: unknown }) => {
-    // 设置页弹窗只传全局 id；聊天命令路径仍带 scope/openid（支持聊天内序号）。
-    const id = typeof payload.id === "string" ? payload.id.trim() : "";
-    if (id && !(typeof payload.scope === "string" && payload.scope) && !(typeof payload.openid === "string" && payload.openid)) {
-      const removed = await schedules.removeById(id);
-      return removed.ok ? { ok: true, data: { removed: removed.entry } } : { ok: false, error: removed.error };
-    }
-    const scope = String(payload.scope ?? "");
-    const openid = String(payload.openid ?? "");
-    const removed = await schedules.remove(scope, openid, String(payload.id ?? payload.index ?? ""));
-    return removed.ok ? { ok: true, data: { removed: removed.entry } } : { ok: false, error: removed.error };
-  };
-
   // ── 消息归档（设置页「消息归档」弹窗：只读最近记录） ─────────────────────────
 
+  // ── 平台能力（20261021~20261116 QQ OpenAPI 新增接口） ───────────────────────
+
+  /** 按 appId 取运行时（缺省主机器人）；不存在返回 null。 */
   const archiveAppId = (payload: { appId?: unknown }) =>
     typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
-
-  const archiveList = async (payload: { appId?: unknown; limit?: unknown; day?: unknown }) => {
-    const appId = archiveAppId(payload);
-    // 带 day：读该天归档（设置页日期列表点击进入）。
-    if (typeof payload.day === "string" && payload.day) {
-      const result = await readArchiveDay({ bot: appId, day: payload.day, limit: 500 });
-      return { ok: true, data: { appId, day: payload.day, ...result } };
-    }
-    const limit = typeof payload.limit === "number" && Number.isSafeInteger(payload.limit) ? payload.limit : undefined;
-    const result = await readArchiveRecords({ bot: appId, limit });
-    return { ok: true, data: { appId, ...result } };
-  };
-
-  /** 列举每个归档天的条数（顺带触发旧按天文件 → 「会话/月份」新结构迁移）。 */
-  const archiveDays = async (payload: { appId?: unknown }) => {
-    const appId = archiveAppId(payload);
-    const days = await listArchiveDays(appId, logger);
-    return { ok: true, data: { appId, days } };
-  };
-
-  /** 列举归档中出现过的会话（供会话选择器使用）。 */
-  const archiveChats = async (payload: { appId?: unknown; limit?: unknown }) => {
-    const appId = archiveAppId(payload);
-    const limit = typeof payload.limit === "number" && Number.isSafeInteger(payload.limit) ? payload.limit : undefined;
-    const result = await listArchiveChats({ bot: appId, limit });
-    return { ok: true, data: { appId, ...result } };
-  };
-
-  /** 运营总览的归档统计：分类占比、会话来源、月份分布与活跃会话。 */
-  const archiveStatsRpc = async (payload: { appId?: unknown }) => {
-    const appId = archiveAppId(payload);
-    return { ok: true, data: { appId, ...(await archiveStats(appId)) } };
-  };
-
-  /** 读取单个会话的归档记录（归档弹窗右栏；支持月份过滤、分页、倒序）。 */
-  const archiveChat = async (payload: { appId?: unknown; chat?: unknown; month?: unknown; limit?: unknown; offset?: unknown; order?: unknown }) => {
-    const appId = archiveAppId(payload);
-    const chat = typeof payload.chat === "string" ? payload.chat : "";
-    const month = typeof payload.month === "string" ? payload.month : "";
-    const limit = typeof payload.limit === "number" && Number.isSafeInteger(payload.limit) ? payload.limit : undefined;
-    const offset = typeof payload.offset === "number" && Number.isSafeInteger(payload.offset) ? payload.offset : undefined;
-    const order = payload.order === "asc" ? "asc" : "desc";
-    const result = await readArchiveChat({ bot: appId, chat, month, limit, offset, order });
-    return { ok: true, data: { appId, chat, month, ...result } };
-  };
-
-  /** 删除单个会话的归档记录（按月份文件，其余会话保留）。 */
-  const archiveRemoveChat = async (payload: { appId?: unknown; chat?: unknown; month?: unknown }) => {
-    const appId = archiveAppId(payload);
-    const chat = typeof payload.chat === "string" ? payload.chat : "";
-    const month = typeof payload.month === "string" && /^\d{4}-\d{2}$/.test(payload.month) ? payload.month : "";
-    const result = await removeArchiveChat({ bot: appId, chat, month });
-    logger.info(`[dsh-qqbot] 已删除归档会话 ${chat}${month ? ` 的 ${month}` : ""} 中机器人 ${appId} 的 ${result.removed} 条记录${result.filesDeleted.length ? `（整删 ${result.filesDeleted.length} 个月份文件）` : ""}`);
-    const list = await listArchiveChats({ bot: appId });
-    // 与 archive.chats 保持同一结构：data.chats 必须是数组（此前把整个 list 对象塞进 chats，
-    // 客户端 Array.isArray 判定失败，删除后列表与右栏状态无法刷新）。
-    return { ok: true, data: { appId, chat, month, ...result, ...list } };
-  };
-
-  /** 删除某天归档中当前机器人的记录（其余机器人的保留）。 */
-  const archiveRemoveDay = async (payload: { appId?: unknown; day?: unknown }) => {
-    const appId = archiveAppId(payload);
-    const day = typeof payload.day === "string" ? payload.day : "";
-    const result = await removeArchiveDay({ bot: appId, day });
-    logger.info(`[dsh-qqbot] 已删除归档 ${day} 中机器人 ${appId} 的 ${result.removed} 条记录${result.fileDeleted ? "（月份文件已整删）" : ""}`);
-    const days = await listArchiveDays(appId, logger);
-    return { ok: true, data: { appId, day, ...result, days } };
-  };
-
-  /**
-   * 读取归档媒体（前端渲染缩略图用）。
-   *
-   * 媒体已落地在 ~/.dsh/qqbot/archive/<images|videos|files>/ 下，这里按
-   * 类别 + 文件名取回 base64。
-   * 走 RPC 通道（而非新增裸 HTTP 端点）是为了复用已有的浏览器鉴权栅栏，
-   * 归档里的聊天内容不应绕过会话认证被任意读取。
-   */
-  const archiveMedia = async (payload: { kind?: unknown; file?: unknown }) => {
-    const kindRaw = typeof payload.kind === "string" ? payload.kind : "image";
-    const kind: ArchiveMediaKind = kindRaw === "video" || kindRaw === "file" ? kindRaw : "image";
-    const file = typeof payload.file === "string" ? payload.file.trim() : "";
-    if (!file) return { ok: false, error: "file 不能为空" };
-    const media = await readArchivedMedia(kind, file);
-    if (!media) return { ok: false, error: "媒体不存在或已被清理" };
-    return { ok: true, data: { kind, file, ...media } };
-  };
-
-  // ── 平台能力（20261021~20261116 QQ OpenAPI 新增接口） ───────────────────────
 
   /** 按 appId 取运行时（缺省主机器人）；不存在返回 null。 */
   const platformBot = (appId: unknown) => {
     const id = typeof appId === "string" && appId ? appId : primaryAppId();
     return bots.get(id) ?? bots.primary() ?? null;
-  };
-
-  /** 批量解析用户资料：先读消息事件学习的内存缓存，缺失的回退平台接口（带缓存）。 */
-  const platformUserInfo = async (payload: { appId?: unknown; openids?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人（请先添加机器人）" };
-    const openids = Array.isArray(payload.openids)
-      ? payload.openids.filter((o): o is string => typeof o === "string" && o.trim() !== "").slice(0, 30)
-      : [];
-    if (!openids.length) return { ok: true, data: { users: {} } };
-    const users: Record<string, { name: string; avatar: string }> = {};
-    const missing: string[] = [];
-    for (const o of openids) {
-      const cached = bot.userProfiles.get(o);
-      if (cached && (cached.name || cached.avatar)) users[o] = cached;
-      else missing.push(o);
-    }
-    if (missing.length) {
-      try {
-        const fetched = await bot.client.getUserInfoBatch(missing);
-        let learned = false;
-        for (const [o, info] of Object.entries(fetched)) {
-          users[o] = { name: info.username, avatar: info.avatar };
-          if (info.username || info.avatar) {
-            bot.userProfiles.set(o, { name: info.username, avatar: info.avatar });
-            learned = true;
-          }
-        }
-        if (learned) bot.profileStore.scheduleSave(bot.appId, bot.userProfiles);
-      } catch (error) {
-        logger.warn(`[dsh-qqbot] 批量拉取用户资料失败（已学习的资料仍可用）:`, error);
-      }
-    }
-    return { ok: true, data: { users } };
-  };
-
-  /** 查询全局自定义菜单（仅 C2C 单聊展示）。 */
-  const platformMenuGet = async (payload: { appId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const menu = await bot.client.getMenu();
-    return { ok: true, data: menu };
-  };
-
-  /** 保存全局自定义菜单（整份覆盖）。items 由客户端从菜单编辑器 / 指令清单生成。 */
-  const platformMenuPut = async (payload: { appId?: unknown; items?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    if (!Array.isArray(payload.items)) return { ok: false, error: "items 必须是菜单项数组" };
-    const version = await bot.client.putMenu(payload.items as never[]);
-    logger.info(`[dsh-qqbot] 已更新机器人 ${bot.appId} 的全局自定义菜单（version=${version}）`);
-    return { ok: true, data: { version } };
-  };
-
-  /** 查询指令面板列表（scope 必填：c2c/group/channel/dm）。 */
-  const platformPanelsList = async (payload: { appId?: unknown; scope?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const scope = typeof payload.scope === "string" ? payload.scope : "c2c";
-    const panels = await bot.client.listPanels(scope);
-    return { ok: true, data: { panels } };
-  };
-
-  /** 创建指令面板（body 透传平台字段：scope/target_type/group_openids/panel）。 */
-  const platformPanelCreate = async (payload: { appId?: unknown; body?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    if (!payload.body || typeof payload.body !== "object" || Array.isArray(payload.body)) {
-      return { ok: false, error: "body 必须是对象（scope/target_type/panel）" };
-    }
-    const panelId = await bot.client.createPanel(payload.body as Record<string, unknown>);
-    return { ok: true, data: { panelId } };
-  };
-
-  /** 查询指令面板详情。 */
-  const platformPanelGet = async (payload: { appId?: unknown; panelId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const panelId = typeof payload.panelId === "string" ? payload.panelId.trim() : "";
-    if (!panelId) return { ok: false, error: "panelId 必填" };
-    return { ok: true, data: await bot.client.getPanel(panelId) };
-  };
-
-  /** 修改指令面板配置（整份覆盖 items/remark）。 */
-  const platformPanelUpdate = async (payload: { appId?: unknown; panelId?: unknown; panel?: unknown; version?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const panelId = typeof payload.panelId === "string" ? payload.panelId.trim() : "";
-    if (!panelId) return { ok: false, error: "panelId 必填" };
-    if (!payload.panel || typeof payload.panel !== "object" || Array.isArray(payload.panel)) {
-      return { ok: false, error: "panel 必须是对象（items/remark）" };
-    }
-    const panel = { ...(payload.panel as Record<string, unknown>) };
-    if (typeof payload.version === "number") panel.version = payload.version;
-    const version = await bot.client.updatePanel(panelId, { panel });
-    return { ok: true, data: { version } };
-  };
-
-  /** 删除指令面板。 */
-  const platformPanelDelete = async (payload: { appId?: unknown; panelId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const panelId = typeof payload.panelId === "string" ? payload.panelId.trim() : "";
-    if (!panelId) return { ok: false, error: "panelId 必填" };
-    await bot.client.deletePanel(panelId);
-    return { ok: true, data: { done: true } };
-  };
-
-  /** 修改指令面板关联对象（add/del 群或用户）。 */
-  const platformPanelTarget = async (payload: {
-    appId?: unknown; panelId?: unknown; op?: unknown; groupOpenids?: unknown; userOpenids?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const panelId = typeof payload.panelId === "string" ? payload.panelId.trim() : "";
-    const op = payload.op === "del" ? "del" : "add";
-    if (!panelId) return { ok: false, error: "panelId 必填" };
-    const strList = (v: unknown): string[] => Array.isArray(v)
-      ? v.filter((s): s is string => typeof s === "string" && s.trim() !== "").map((s) => s.trim())
-      : [];
-    await bot.client.setPanelTarget(panelId, op, {
-      groupOpenids: strList(payload.groupOpenids), userOpenids: strList(payload.userOpenids),
-    });
-    return { ok: true, data: { done: true } };
-  };
-
-  /** 获取机器人自身详情（GET /users/@me）。 */
-  const platformSelfInfo = async (payload: { appId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    return { ok: true, data: await bot.client.getSelfInfo() };
-  };
-
-  /** 生成机器人好友分享链接。 */
-  const platformShareLink = async (payload: { appId?: unknown; callbackData?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const callbackData = typeof payload.callbackData === "string" ? payload.callbackData.trim() : "";
-    const url = await bot.client.generateShareLink(callbackData || undefined);
-    return { ok: true, data: { url } };
-  };
-
-  /** 手动发送图文卡片（msg_type=8）。 */
-  const platformSendCard = async (payload: {
-    appId?: unknown; scope?: unknown; openid?: unknown; msgId?: unknown;
-    title?: unknown; description?: unknown; url?: unknown; picUrl?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const scope = payload.scope === "group" ? "group" : payload.scope === "c2c" ? "c2c" : null;
-    const openid = typeof payload.openid === "string" ? payload.openid.trim() : "";
-    const msgId = typeof payload.msgId === "string" ? payload.msgId.trim() : "";
-    const title = typeof payload.title === "string" ? payload.title.trim() : "";
-    const description = typeof payload.description === "string" ? payload.description.trim() : "";
-    const url = typeof payload.url === "string" ? payload.url.trim() : "";
-    const picUrl = typeof payload.picUrl === "string" ? payload.picUrl.trim() : "";
-    if (!scope || !openid) return { ok: false, error: "scope/openid 必填" };
-    const id = await bot.client.sendCard(
-      { scope, openid } satisfies ReplyTarget,
-      { title, description, url, picUrl },
-      msgId ? { msgId } : {},
-    );
-    if (msgId) bot.state.counters.replies += 1;
-    else bot.state.counters.proactive += 1;
-    void bot.archiver.append({ kind: msgId ? "reply" : "proactive", chat: scope + ":" + openid, content: `[图文卡片] ${title}`, note: `manual:card:${bot.appId}` });
-    return { ok: true, data: { sent: true, id: id ?? "" } };
-  };
-
-  /** 列出某聊天最近可作为被动回复凭证的消息（msg_id 在被动回复窗口内有效：单聊 / 群聊 60 分钟）。 */
-  const platformRecentMessages = async (payload: { appId?: unknown; scope?: unknown; openid?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const scope = payload.scope === "group" ? "group" : payload.scope === "c2c" ? "c2c" : null;
-    const openid = typeof payload.openid === "string" ? payload.openid.trim() : "";
-    if (!scope || !openid) return { ok: false, error: "scope/openid 必填" };
-    const chat = `${scope}:${openid}`;
-    const now = Date.now();
-    const windowMs = passiveWindowMsForChat(chat);
-    const items = bot.refIndex.recentByChat(chat, 20, windowMs).map((entry) => ({
-      msgId: entry.msgId,
-      senderName: entry.senderName,
-      sender: entry.sender,
-      content: entry.content,
-      at: entry.at,
-      /** 剩余有效秒数（被动回复窗口：单聊 / 群聊 60 分钟）。 */
-      leftSec: Math.max(0, Math.floor((entry.at + windowMs - now) / 1000)),
-    }));
-    return { ok: true, data: { messages: items } };
-  };
-
-  /** 上传素材图片（url），返回 Markdown 可引用的 qqbot-media:// 地址。 */
-  const platformUploadMaterial = async (payload: { appId?: unknown; url?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const url = typeof payload.url === "string" ? payload.url.trim() : "";
-    if (!url) return { ok: false, error: "url 必填" };
-    const media = await bot.client.uploadMaterialImage({ url });
-    return { ok: true, data: media };
-  };
-
-  /** 群成员列表（分页）。 */
-  const platformGroupMembers = async (payload: { appId?: unknown; groupOpenid?: unknown; cursor?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const cursor = typeof payload.cursor === "string" ? payload.cursor : "";
-    const result = await bot.client.listGroupMembers(groupOpenid, cursor);
-    return { ok: true, data: result };
-  };
-
-  /** 查询群禁言状态。 */
-  const platformMuteGet = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const state = await bot.client.getMuteState(groupOpenid);
-    return { ok: true, data: state };
-  };
-
-  /** 设置/解除成员禁言。minutes≤0 表示立即解除。 */
-  const platformMuteSet = async (payload: { appId?: unknown; groupOpenid?: unknown; memberOpenids?: unknown; minutes?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const memberOpenids = Array.isArray(payload.memberOpenids)
-      ? payload.memberOpenids.filter((o): o is string => typeof o === "string" && o.trim() !== "").slice(0, 20)
-      : [];
-    if (!memberOpenids.length) return { ok: false, error: "memberOpenids 必填（≤20 个）" };
-    const minutes = Number(payload.minutes);
-    await bot.client.setMemberMute(groupOpenid, memberOpenids, Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) : 0);
-    logger.info(`[dsh-qqbot] 群 ${groupOpenid.slice(0, 8)}… ${minutes > 0 ? `禁言 ${minutes} 分钟` : "解除禁言"}：${memberOpenids.length} 名成员`);
-    return { ok: true, data: { done: true } };
-  };
-
-  /**
-   * 全员禁言 / 全员解禁。minutes≤0 解禁。
-   * 官方无 global_rule 写接口，这里遍历成员逐个设置；返回实际处理数量。
-   */
-  const platformMuteGlobal = async (payload: { appId?: unknown; groupOpenid?: unknown; minutes?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const minutes = Number(payload.minutes);
-    const safeMinutes = Number.isFinite(minutes) ? Math.max(0, Math.min(43200, Math.round(minutes))) : 10;
-    const result = await bot.client.setGlobalMute(groupOpenid, safeMinutes);
-    logger.info(`[dsh-qqbot] 群 ${groupOpenid.slice(0, 8)}… ${safeMinutes > 0 ? `全员禁言 ${safeMinutes} 分钟` : "全员解禁"}：${result.affected} 人`);
-    return { ok: true, data: { done: true, affected: result.affected } };
-  };
-
-  /**
-   * 续费 / 减轻已禁言成员的到期时间：按当前到期时间 + deltaMinutes 计算新到期（op=update）。
-   * deltaMinutes>0 延长，<0 缩短；结果被夹在 [1 分钟后, 30 天后]（平台最大禁言 30 天）。
-   */
-  const platformMuteAdjust = async (payload: {
-    appId?: unknown; groupOpenid?: unknown; memberOpenids?: unknown; deltaMinutes?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const memberOpenids = Array.isArray(payload.memberOpenids)
-      ? payload.memberOpenids.filter((o): o is string => typeof o === "string" && o.trim() !== "").slice(0, 20)
-      : [];
-    if (!memberOpenids.length) return { ok: false, error: "memberOpenids 必填（≤20 个）" };
-    const delta = Number(payload.deltaMinutes);
-    if (!Number.isFinite(delta) || delta === 0) return { ok: false, error: "调整分钟数必须是非零数字" };
-
-    const state = await bot.client.getMuteState(groupOpenid);
-    const expireMap = new Map(state.members.map((m) => [m.member_openid, m.mute_expire_at]));
-    const now = Date.now();
-    const minExpire = now + 60_000;
-    const maxExpire = now + 30 * 24 * 60 * 60_000;
-    const entries: Array<{ member_openid: string; mute_expire_at: string }> = [];
-    for (const openid of memberOpenids) {
-      const raw = expireMap.get(openid);
-      const current = raw ? Date.parse(raw) : NaN;
-      // 找不到当前到期时间（已自然解除 / 不在列表）时，以「现在」为基准，视作重新禁言 delta 分钟。
-      const base = Number.isNaN(current) ? now : current;
-      const next = Math.min(maxExpire, Math.max(minExpire, base + Math.round(delta) * 6e4));
-      entries.push({ member_openid: openid, mute_expire_at: new Date(next).toISOString() });
-    }
-    await bot.client.updateMemberMuteExpire(groupOpenid, entries);
-    logger.info(
-      `[dsh-qqbot] 群 ${groupOpenid.slice(0, 8)}… ${delta > 0 ? "续费" : "减轻"}禁言 ${Math.abs(Math.round(delta))} 分钟：${entries.length} 名成员`,
-    );
-    return { ok: true, data: { done: entries.length } };
-  };
-
-  /** 批量移除群成员（≤20 个/次；需群主开启权限）。 */
-  const platformRemoveMembers = async (payload: { appId?: unknown; groupOpenid?: unknown; memberOpenids?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const memberOpenids = Array.isArray(payload.memberOpenids)
-      ? payload.memberOpenids.filter((o): o is string => typeof o === "string" && o.trim() !== "").slice(0, 20)
-      : [];
-    if (!memberOpenids.length) return { ok: false, error: "memberOpenids 必填（≤20 个）" };
-    await bot.client.batchRemoveMembers(groupOpenid, memberOpenids);
-    logger.warn(`[dsh-qqbot] 群 ${groupOpenid.slice(0, 8)}… 已批量移除 ${memberOpenids.length} 名成员`);
-    return { ok: true, data: { removed: memberOpenids.length } };
-  };
-
-  /** 入群申请列表（分页）。 */
-  const platformJoinRequests = async (payload: { appId?: unknown; groupOpenid?: unknown; cursor?: unknown; limit?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const cursor = typeof payload.cursor === "string" ? payload.cursor : "";
-    const limit = typeof payload.limit === "number" && Number.isFinite(payload.limit) ? payload.limit : 20;
-    const result = await bot.client.listJoinRequests(groupOpenid, { cursor, limit });
-    return { ok: true, data: result };
-  };
-
-  /** 审批入群申请（approve / decline）。 */
-  const platformJoinApprove = async (payload: {
-    appId?: unknown; groupOpenid?: unknown; memberOpenid?: unknown;
-    approve?: unknown; joinRequestId?: unknown; rejectReason?: unknown; addToBlacklist?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    const memberOpenid = typeof payload.memberOpenid === "string" ? payload.memberOpenid.trim() : "";
-    if (!groupOpenid || !memberOpenid) return { ok: false, error: "groupOpenid/memberOpenid 必填" };
-    const approve = payload.approve === true;
-    await bot.client.approveJoinRequest(groupOpenid, memberOpenid, {
-      approve,
-      joinRequestId: typeof payload.joinRequestId === "string" ? payload.joinRequestId : "",
-      rejectReason: typeof payload.rejectReason === "string" ? payload.rejectReason : "",
-      addToBlacklist: payload.addToBlacklist === true,
-    });
-    logger.info(`[dsh-qqbot] 群 ${groupOpenid.slice(0, 8)}… 入群申请已${approve ? "通过" : "拒绝"}：${memberOpenid.slice(0, 8)}…`);
-    return { ok: true, data: { done: true } };
-  };
-
-  /** 入群自动审批策略列表。 */
-  const platformJoinStrategies = async (payload: { appId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const strategies = await bot.client.listJoinStrategies();
-    return { ok: true, data: { strategies } };
-  };
-
-  /** 创建入群自动审批策略（关联群 openid 列表）。 */
-  const platformJoinStrategyCreate = async (payload: { appId?: unknown; groupOpenids?: unknown; remark?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenids = Array.isArray(payload.groupOpenids)
-      ? payload.groupOpenids.filter((o): o is string => typeof o === "string" && o.trim() !== "")
-      : [];
-    if (!groupOpenids.length) return { ok: false, error: "groupOpenids 必填" };
-    const remark = typeof payload.remark === "string" ? payload.remark.trim() : "";
-    const strategyId = await bot.client.createJoinStrategy(groupOpenids, remark);
-    return { ok: true, data: { strategyId } };
-  };
-
-  /** 删除入群自动审批策略。 */
-  const platformJoinStrategyDelete = async (payload: { appId?: unknown; strategyId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const strategyId = typeof payload.strategyId === "string" ? payload.strategyId.trim() : "";
-    if (!strategyId) return { ok: false, error: "strategyId 必填" };
-    await bot.client.deleteJoinStrategy(strategyId);
-    return { ok: true, data: { deleted: true } };
-  };
-
-  /** 群基本信息（群名/简介/标签/人数）。 */
-  const platformGroupInfo = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const info = await bot.client.getGroupInfo(groupOpenid);
-    return { ok: true, data: info };
-  };
-
-  /** 单个群成员详情（内邀接口）。 */
-  const platformGroupMember = async (payload: { appId?: unknown; groupOpenid?: unknown; memberOpenid?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    const memberOpenid = typeof payload.memberOpenid === "string" ? payload.memberOpenid.trim() : "";
-    if (!groupOpenid || !memberOpenid) return { ok: false, error: "groupOpenid/memberOpenid 必填" };
-    const info = await bot.client.getGroupMember(groupOpenid, memberOpenid);
-    return { ok: true, data: info ?? {} };
-  };
-
-  /** 机器人群内状态（管理员权限检测）。 */
-  const platformBotState = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const state = await bot.client.getBotGroupState(groupOpenid);
-    return { ok: true, data: state };
-  };
-
-  /** 群黑名单查询（分页）。 */
-  const platformBlacklistList = async (payload: { appId?: unknown; groupOpenid?: unknown; cursor?: unknown; limit?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const cursor = typeof payload.cursor === "string" ? payload.cursor : "";
-    const limit = typeof payload.limit === "number" && Number.isFinite(payload.limit) ? payload.limit : 20;
-    const result = await bot.client.listBlacklist(groupOpenid, { cursor, limit });
-    return { ok: true, data: result };
-  };
-
-  /** 群黑名单操作（add/del，≤20 人）。 */
-  const platformBlacklistSet = async (payload: {
-    appId?: unknown; groupOpenid?: unknown; op?: unknown; memberOpenids?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupOpenid) return { ok: false, error: "groupOpenid 必填" };
-    const op = payload.op === "add" || payload.op === "del" ? payload.op : null;
-    if (!op) return { ok: false, error: "op 必须是 add 或 del" };
-    const memberOpenids = Array.isArray(payload.memberOpenids)
-      ? payload.memberOpenids.filter((o): o is string => typeof o === "string" && o.trim() !== "").slice(0, 20)
-      : [];
-    if (!memberOpenids.length) return { ok: false, error: "memberOpenids 必填（≤20 个）" };
-    const failOpenids = await bot.client.modifyBlacklist(groupOpenid, op, memberOpenids);
-    return { ok: true, data: { failOpenids } };
-  };
-
-  /** 修改入群自动审批策略（启停/关联群/备注）。 */
-  const platformJoinStrategyPatch = async (payload: {
-    appId?: unknown; strategyId?: unknown; isEnable?: unknown; expireAt?: unknown;
-    remark?: unknown; groupAction?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const strategyId = typeof payload.strategyId === "string" ? payload.strategyId.trim() : "";
-    if (!strategyId) return { ok: false, error: "strategyId 必填" };
-    const body: {
-      isEnable?: "on" | "off"; expireAt?: string; remark?: string;
-      groupAction?: { op: "add" | "del"; groupOpenids: string[] };
-    } = {};
-    if (payload.isEnable === "on" || payload.isEnable === "off") body.isEnable = payload.isEnable;
-    if (typeof payload.expireAt === "string" && payload.expireAt.trim()) body.expireAt = payload.expireAt.trim();
-    if (typeof payload.remark === "string") body.remark = payload.remark;
-    if (payload.groupAction && typeof payload.groupAction === "object" && !Array.isArray(payload.groupAction)) {
-      const ga = payload.groupAction as { op?: unknown; groupOpenids?: unknown };
-      if ((ga.op === "add" || ga.op === "del") && Array.isArray(ga.groupOpenids)) {
-        body.groupAction = {
-          op: ga.op,
-          groupOpenids: ga.groupOpenids.filter((o): o is string => typeof o === "string" && o.trim() !== ""),
-        };
-      }
-    }
-    const result = await bot.client.patchJoinStrategy(strategyId, body);
-    return { ok: true, data: result };
-  };
-
-  /** 执行入群自动审批策略（异步全量扫描）。 */
-  const platformJoinStrategyExecute = async (payload: { appId?: unknown; strategyId?: unknown }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const strategyId = typeof payload.strategyId === "string" ? payload.strategyId.trim() : "";
-    if (!strategyId) return { ok: false, error: "strategyId 必填" };
-    await bot.client.executeJoinStrategy(strategyId);
-    return { ok: true, data: { started: true } };
-  };
-
-  /** 修改入群自动审批策略白名单号码。 */
-  const platformStrategyWhitelist = async (payload: {
-    appId?: unknown; strategyId?: unknown; op?: unknown; qqNumbers?: unknown;
-  }) => {
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const strategyId = typeof payload.strategyId === "string" ? payload.strategyId.trim() : "";
-    if (!strategyId) return { ok: false, error: "strategyId 必填" };
-    const op = payload.op === "add" || payload.op === "del" ? payload.op : null;
-    if (!op) return { ok: false, error: "op 必须是 add 或 del" };
-    const qqNumbers = Array.isArray(payload.qqNumbers)
-      ? payload.qqNumbers.filter((n): n is string => typeof n === "string" && /^\d+$/.test(n.trim())).slice(0, 10000)
-      : [];
-    if (!qqNumbers.length) return { ok: false, error: "qqNumbers 必填（QQ 号码，最多 10000 个）" };
-    const count = await bot.client.setStrategyWhitelist(strategyId, op, qqNumbers);
-    return { ok: true, data: { count } };
-  };
-
-  /** 归档中出现过的会话（供平台能力群选择器候选：群 openid + 最近发言者辨认）。 */
-  const platformArchiveChats = async (payload: { appId?: unknown }) => {
-    const appId = archiveAppId(payload);
-    const result = await listArchiveChats({ bot: appId });
-    // 只回传选择器需要的字段，避免整份归档记录（含 months）走 RPC。
-    const chats = result.chats.map((c) => ({
-      scope: c.scope, openid: c.openid, name: c.name,
-      lastSenderName: c.lastSenderName, lastTs: c.lastTs, count: c.count,
-    }));
-    return { ok: true, data: { appId, chats } };
   };
 
   // ── QQ 频道管理（Guild：频道 / 子频道 / 成员 / 身份组 / 消息） ─────────────
@@ -1411,103 +703,6 @@ export function createAdminService(ctx: AdminServiceContext) {
     return await guildReq(p.appId, [], (bot) => bot.client.putGuildChannelPermissionAll(channelId, body));
   };
 
-  // ── AI 群规审核（配置读写 / 日志 / 手动测试） ────────────────────────────────
-  const moderationRequire = () => {
-    if (!moderation) return null;
-    return moderation;
-  };
-  const moderationGet = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
-    const svc = moderationRequire();
-    if (!svc) return { ok: false, error: "AI 审核服务不可用" };
-    const appId = typeof payload.appId === "string" ? payload.appId.trim() : primaryAppId();
-    const groupId = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupId) return { ok: false, error: "groupOpenid 必填" };
-    const config = await svc.store.getConfig(appId, groupId);
-    return { ok: true, data: { appId, groupOpenid: groupId, config } };
-  };
-  const moderationSave = async (payload: { appId?: unknown; groupOpenid?: unknown; config?: unknown }) => {
-    const svc = moderationRequire();
-    if (!svc) return { ok: false, error: "AI 审核服务不可用" };
-    const appId = typeof payload.appId === "string" ? payload.appId.trim() : primaryAppId();
-    const groupId = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupId) return { ok: false, error: "groupOpenid 必填" };
-    const config = await svc.store.setConfig(appId, groupId, payload.config);
-    svc.invalidateAdmin(appId, groupId);
-    return { ok: true, data: { appId, groupOpenid: groupId, config } };
-  };
-  const moderationLogs = async (payload: { appId?: unknown; groupOpenid?: unknown; limit?: unknown }) => {
-    const svc = moderationRequire();
-    if (!svc) return { ok: false, error: "AI 审核服务不可用" };
-    const appId = typeof payload.appId === "string" && payload.appId.trim() ? payload.appId.trim() : undefined;
-    const groupId = typeof payload.groupOpenid === "string" && payload.groupOpenid.trim() ? payload.groupOpenid.trim() : undefined;
-    const logs = await svc.store.listLogs({ appId, groupId, limit: typeof payload.limit === "number" ? payload.limit : 100 });
-    return { ok: true, data: { logs } };
-  };
-  /** 规则自测：传 config 时用界面草稿（未保存也能测），否则用已保存配置。只判定不处罚。 */
-  const moderationTest = async (payload: {
-    appId?: unknown; groupOpenid?: unknown; content?: unknown; config?: unknown;
-  }) => {
-    const svc = moderationRequire();
-    if (!svc) return { ok: false, error: "AI 审核服务不可用" };
-    const appId = typeof payload.appId === "string" ? payload.appId.trim() : primaryAppId();
-    const groupId = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupId) return { ok: false, error: "groupOpenid 必填" };
-    const content = typeof payload.content === "string" ? payload.content : "";
-    if (!content.trim()) return { ok: false, error: "测试内容不能为空" };
-    const config = payload.config !== undefined ? normalizeConfig(payload.config) : undefined;
-    try {
-      const result = await svc.testMessage({ appId, groupId, content, config });
-      return { ok: true, data: result };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
-    }
-  };
-
-  // ── 入群 AI 自动审批（配置读写 / 执行 / 日志） ────────────────────────────
-  const joinApprovalRequire = () => {
-    if (!joinApproval) return null;
-    return joinApproval;
-  };
-  const joinApprovalGet = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
-    const svc = joinApprovalRequire();
-    if (!svc) return { ok: false, error: "入群自动审批服务不可用" };
-    const appId = typeof payload.appId === "string" ? payload.appId.trim() : primaryAppId();
-    const groupId = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupId) return { ok: false, error: "groupOpenid 必填" };
-    const config = await svc.getConfig(appId, groupId);
-    return { ok: true, data: { appId, groupOpenid: groupId, config } };
-  };
-  const joinApprovalSave = async (payload: { appId?: unknown; groupOpenid?: unknown; config?: unknown }) => {
-    const svc = joinApprovalRequire();
-    if (!svc) return { ok: false, error: "入群自动审批服务不可用" };
-    const appId = typeof payload.appId === "string" ? payload.appId.trim() : primaryAppId();
-    const groupId = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupId) return { ok: false, error: "groupOpenid 必填" };
-    const config = await svc.saveConfig(appId, groupId, payload.config);
-    return { ok: true, data: { appId, groupOpenid: groupId, config } };
-  };
-  const joinApprovalRun = async (payload: { appId?: unknown; groupOpenid?: unknown; limit?: unknown }) => {
-    const svc = joinApprovalRequire();
-    if (!svc) return { ok: false, error: "入群自动审批服务不可用" };
-    const bot = platformBot(payload.appId);
-    if (!bot) return { ok: false, error: "没有可用的机器人" };
-    const groupId = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
-    if (!groupId) return { ok: false, error: "groupOpenid 必填" };
-    const config = await svc.getConfig(bot.appId, groupId);
-    if (!config.enabled) return { ok: false, error: "请先开启并保存自动审批配置" };
-    const limit = typeof payload.limit === "number" && Number.isFinite(payload.limit) ? Math.min(100, Math.max(1, payload.limit)) : 50;
-    const result = await svc.run(bot, groupId, limit);
-    return { ok: true, data: result };
-  };
-  const joinApprovalLogs = async (payload: { appId?: unknown; groupOpenid?: unknown; limit?: unknown }) => {
-    const svc = joinApprovalRequire();
-    if (!svc) return { ok: false, error: "入群自动审批服务不可用" };
-    const appId = typeof payload.appId === "string" && payload.appId.trim() ? payload.appId.trim() : undefined;
-    const groupId = typeof payload.groupOpenid === "string" && payload.groupOpenid.trim() ? payload.groupOpenid.trim() : undefined;
-    const logs = await svc.store.listLogs({ appId, groupId, limit: typeof payload.limit === "number" ? payload.limit : 30 });
-    return { ok: true, data: { logs } };
-  };
-
   // ── 频道 AI 接管（配置读写 / 日志） ────────────────────────────────────────
   const guildModRequire = () => {
     if (!guildModeration) return null;
@@ -1587,84 +782,7 @@ export function createAdminService(ctx: AdminServiceContext) {
     return { ok: true, data: { logs } };
   };
 
-  // ── AI 操作助手（群聊管理 / 频道管理：对话式操作，本地优先省 token） ──────────
-  const parseAiEntities = (v: unknown): AiEntity[] => {
-    if (!Array.isArray(v)) return [];
-    return v.slice(0, 300).flatMap((row) => {
-      if (!row || typeof row !== "object") return [];
-      const r = row as Record<string, unknown>;
-      const id = typeof r.id === "string" ? r.id.trim() : "";
-      const name = typeof r.name === "string" ? r.name.trim() : "";
-      const kind = r.kind === "member" || r.kind === "channel" || r.kind === "role" ? r.kind : "member";
-      return id && name ? [{ id, name, kind }] : [];
-    });
-  };
-  const aiChat = async (payload: {
-    appId?: unknown; scope?: unknown; text?: unknown; groupOpenid?: unknown;
-    guildId?: unknown; channelId?: unknown; entities?: unknown;
-  }) => {
-    if (!aiOps) return { ok: false, error: "AI 操作助手服务不可用（请重启 dsh web）" };
-    const scope: AiScope = payload.scope === "guild" ? "guild" : "group";
-    const text = typeof payload.text === "string" ? payload.text.trim() : "";
-    if (!text) return { ok: false, error: "text 必填" };
-    const out: AiOpsResult = await aiOps.chat({
-      appId: typeof payload.appId === "string" ? payload.appId.trim() : "",
-      scope,
-      text,
-      groupOpenid: typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "",
-      guildId: typeof payload.guildId === "string" ? payload.guildId.trim() : "",
-      channelId: typeof payload.channelId === "string" ? payload.channelId.trim() : "",
-      entities: parseAiEntities(payload.entities),
-    });
-    return { ok: out.ok, data: { reply: out.reply, source: out.source, usedLlm: out.usedLlm, action: out.action, data: out.data } };
-  };
-  const aiSuggest = async (payload: { scope?: unknown; entities?: unknown }) => {
-    if (!aiOps) return { ok: false, error: "AI 操作助手服务不可用（请重启 dsh web）" };
-    const scope: AiScope = payload.scope === "guild" ? "guild" : "group";
-    const items = aiOps.suggest({
-      scope,
-      entities: parseAiEntities(payload.entities),
-    });
-    return { ok: true, data: { items } };
-  };
-  /** 用量统计：按群聊 / 频道独立返回，两个面板不再共用同一份数字。 */
-  const aiStats = async (payload: { scope?: unknown } = {}): Promise<{ ok: true; data: { stats: AiOpsStats } }> => {
-    const scope = payload.scope === "guild" ? "guild" : payload.scope === "group" ? "group" : undefined;
-    return { ok: true, data: { stats: aiOps ? aiOps.stats(scope) : { local: 0, cache: 0, llm: 0, failed: 0, savedTokens: 0 } } };
-  };
-  /** 设置页「执行记录」Tab：按场景读取独立 JSON，只看当前机器人 + 当前群/频道的历史操作。 */
-  const aiLogs = async (payload: {
-    appId?: unknown; scope?: unknown; groupOpenid?: unknown; guildId?: unknown; limit?: unknown;
-  }) => {
-    if (!aiOps) return { ok: false, error: "AI 操作助手服务不可用（请重启 dsh web）" };
-    await aiOps.ready();
-    const scope = payload.scope === "guild" ? "guild" : "group";
-    const logs = aiOps.logs({
-      appId: typeof payload.appId === "string" ? payload.appId : "",
-      scope,
-      groupOpenid: typeof payload.groupOpenid === "string" ? payload.groupOpenid : "",
-      guildId: typeof payload.guildId === "string" ? payload.guildId : "",
-      limit: typeof payload.limit === "number" ? payload.limit : 50,
-    });
-    return { ok: true, data: { logs, scope } };
-  };
-
   // ── 版本检查与自更新（GitHub master1Sun/dsh-QQbot） ──────────────────────────
-
-  const updateCheck = async () => {
-    const data = await checkUpdate();
-    return { ok: true, data };
-  };
-
-  const updateApply = async () => {
-    const check = await checkUpdate();
-    if (!check.hasUpdate) {
-      return { ok: false, error: `暂无新版本（当前 v${check.current || "?"}，远端 v${check.latest}）` };
-    }
-    const data = await applyUpdate();
-    logger.info(`[dsh-qqbot] 已自更新 ${data.updatedFrom} → ${data.updatedTo}，备份于 ${data.backupDir}`);
-    return { ok: true, data };
-  };
 
   /**
    * 把内部 reply 规整成 DSH RPC 信封：成功用 value（不是 data），
@@ -1690,160 +808,112 @@ export function createAdminService(ctx: AdminServiceContext) {
   };
 
   /** 设置界面 RPC 分发：endpoint → 处理函数。 */
+  /** 各域 handler 的公共依赖（见 admin/deps.ts）：加依赖要显式列在这里。 */
+  const deps: AdminDeps = {
+    ctx, bots, gconf, schedules, scheduler: ctx.scheduler, scriptGen, qr, logger, runtimeReady,
+    maskAppId, primaryAppId, botSummary, botConfigFields: BOT_CONFIG_FIELDS, archiveAppId, platformBot,
+    aiOps, moderation, joinApproval, guildModeration, guildReply, guildKeyword,
+  };
+
+  /**
+   * 端点表：endpoint → 处理函数。
+   *
+   * 原来是 118 个 case 平铺在一个 switch 里（改一处要滚 1500 行）。现在按域拆到
+   * handlers/* 里，这里只做拼装与信封规整；新增端点 = 在对应域的表里加一行。
+   */
+  const handlers: Record<string, (payload: Record<string, unknown>) => unknown> = {
+    ...createPlatformHandlers(deps),
+    ...createGroupModHandlers(deps),
+    ...createArchiveHandlers(deps),
+    ...createScheduleHandlers(deps),
+    ...createAiUpdateHandlers(deps),
+    "status": () => status(),
+    "qr.start": () => qrStart(),
+    "qr.state": () => qrState(),
+    "qr.cancel": () => qrCancel(),
+    "bots.list": () => botsList(),
+    "catalogs": () => catalogs(),
+    "config.save": (p) => configSave(p),
+    "credentials.save": (p) => credentialsSave(p),
+    "bots.setPrimary": (p) => botsSetPrimary(p),
+    "bots.enable": (p) => botsEnable(p),
+    "bots.remove": (p) => botsRemove(p),
+    "workspace.browse": (p) => workspaceBrowse(p),
+    "send": (p) => sendProactive(p),
+    "guild.list": (p) => guildList(p),
+    "guild.info": (p) => guildInfo(p),
+    "guild.channels": (p) => guildChannels(p),
+    "guild.channel.get": (p) => guildChannelGet(p),
+    "guild.channel.create": (p) => guildChannelCreate(p),
+    "guild.channel.patch": (p) => guildChannelPatch(p),
+    "guild.channel.delete": (p) => guildChannelDelete(p),
+    "guild.members": (p) => guildMembers(p),
+    "guild.member": (p) => guildMember(p),
+    "guild.roles": (p) => guildRoles(p),
+    "guild.role.create": (p) => guildRoleCreate(p),
+    "guild.role.patch": (p) => guildRolePatch(p),
+    "guild.role.delete": (p) => guildRoleDelete(p),
+    "guild.role.member": (p) => guildRoleMember(p),
+    "guild.message.send": (p) => guildMessageSend(p),
+    "guild.mute.all": (p) => guildMuteAll(p),
+    "guild.mute.member": (p) => guildMuteMember(p),
+    "guild.mute.members": (p) => guildMuteMembers(p),
+    "guild.setting.get": (p) => guildSettingGet(p),
+    "guild.setting.put": (p) => guildSettingPut(p),
+    "guild.message.delete": (p) => guildMessageDelete(p),
+    "guild.channel.role.get": (p) => guildChannelRoleGet(p),
+    "guild.channel.role.patch": (p) => guildChannelRolePatch(p),
+    "guild.member.roles": (p) => guildMemberRoles(p),
+    "guild.channel.online": (p) => guildChannelOnline(p),
+    "guild.role.members": (p) => guildRoleMembers(p),
+    "guild.member.delete": (p) => guildMemberDelete(p),
+    "guild.apiPerm.get": (p) => guildApiPermGet(p),
+    "guild.apiPerm.demand": (p) => guildApiPermDemand(p),
+    "guild.announce.list": (p) => guildAnnounceList(p),
+    "guild.announce.create": (p) => guildAnnounceCreate(p),
+    "guild.announce.delete": (p) => guildAnnounceDelete(p),
+    "guild.pin.add": (p) => guildPinAdd(p),
+    "guild.pin.delete": (p) => guildPinDelete(p),
+    "guild.pin.list": (p) => guildPinList(p),
+    "guild.message.list": (p) => guildMessageList(p),
+    "guild.schedule.list": (p) => guildScheduleList(p),
+    "guild.schedule.get": (p) => guildScheduleGet(p),
+    "guild.schedule.create": (p) => guildScheduleCreate(p),
+    "guild.schedule.patch": (p) => guildSchedulePatch(p),
+    "guild.schedule.delete": (p) => guildScheduleDelete(p),
+    "guild.audio": (p) => guildAudio(p),
+    "guild.forum.threads": (p) => guildForumThreads(p),
+    "guild.forum.thread.get": (p) => guildForumThreadGet(p),
+    "guild.forum.thread.create": (p) => guildForumThreadCreate(p),
+    "guild.forum.thread.delete": (p) => guildForumThreadDelete(p),
+    "guild.channelPerm.get": (p) => guildChannelPermGet(p),
+    "guild.channelPerm.all": (p) => guildChannelPermAll(p),
+    "guild.mod.config.get": (p) => guildModGet(p),
+    "guild.mod.config.save": (p) => guildModSave(p),
+    "guild.mod.logs": (p) => guildModLogs(p),
+    "guild.keyword.config.get": (p) => guildKeywordGet(p),
+    "guild.keyword.config.save": (p) => guildKeywordSave(p),
+    "guild.keyword.logs": (p) => guildKeywordLogs(p),
+    "guild.reply.config.get": (p) => guildReplyGet(p),
+    "guild.reply.config.save": (p) => guildReplySave(p),
+    "guild.reply.logs": (p) => guildReplyLogs(p),
+    "config.get": (p) => configGet(typeof p.appId === "string" ? p.appId : undefined),
+    "bots.reconnect": async (p) => {
+      const targetId = typeof p.appId === "string" ? p.appId : undefined;
+      const reconnected = await bots.reconnect(targetId);
+      return reconnected
+        ? { ok: true, data: { reconnected: true, appId: reconnected.appId, ws: bots.statusOf(reconnected.appId) } }
+        : { ok: false, error: `未找到机器人 ${targetId ?? "(主机器人)"}，无法重连` };
+    },
+  };
+
+  /** 设置界面 RPC 分发：查表执行，未登记的端点返回 unknown endpoint。 */
   const handle = async (endpoint: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
+    const entry = handlers[endpoint];
+    if (!entry) return normalizeReply({ ok: false, error: `unknown endpoint: ${endpoint}` });
     let result: unknown;
     try {
-      switch (endpoint) {
-        case "status": result = status(); break;
-        case "config.get": result = await configGet(typeof payload.appId === "string" ? payload.appId : undefined); break;
-        case "config.save": result = await configSave(payload); break;
-        case "credentials.save": result = await credentialsSave(payload); break;
-        case "qr.start": result = await qrStart(); break;
-        case "qr.state": result = qrState(); break;
-        case "qr.cancel": result = qrCancel(); break;
-        case "bots.list": result = await botsList(); break;
-        case "bots.setPrimary": result = await botsSetPrimary(payload); break;
-        case "bots.enable": result = await botsEnable(payload); break;
-        case "bots.remove": result = await botsRemove(payload); break;
-        case "bots.reconnect": {
-          const targetId = typeof payload.appId === "string" ? payload.appId : undefined;
-          const reconnected = await bots.reconnect(targetId);
-          result = reconnected
-            ? { ok: true, data: { reconnected: true, appId: reconnected.appId, ws: bots.statusOf(reconnected.appId) } }
-            : { ok: false, error: `未找到机器人 ${targetId ?? "(主机器人)"}，无法重连` };
-          break;
-        }
-        case "catalogs": result = await catalogs(); break;
-        case "workspace.list": result = await workspaceList(); break;
-        case "workspace.browse": result = await workspaceBrowse(payload); break;
-        case "send": result = await sendProactive(payload); break;
-        case "schedule.list": result = await scheduleList(payload); break;
-        case "schedule.add": result = await scheduleAdd(payload); break;
-        case "schedule.remove": result = await scheduleRemove(payload); break;
-        case "schedule.setEnabled": result = await scheduleSetEnabled(payload); break;
-        case "schedule.runOnce": result = await scheduleRunOnce(payload); break;
-        case "archive.list": result = await archiveList(payload); break;
-        case "archive.days": result = await archiveDays(payload); break;
-        case "archive.chats": result = await archiveChats(payload); break;
-        case "archive.stats": result = await archiveStatsRpc(payload); break;
-        case "archive.chat": result = await archiveChat(payload); break;
-        case "archive.removeChat": result = await archiveRemoveChat(payload); break;
-        case "archive.removeDay": result = await archiveRemoveDay(payload); break;
-        case "archive.media": result = await archiveMedia(payload); break;
-        case "platform.userInfo": result = await platformUserInfo(payload); break;
-        case "platform.selfInfo": result = await platformSelfInfo(payload); break;
-        case "platform.menu.get": result = await platformMenuGet(payload); break;
-        case "platform.menu.put": result = await platformMenuPut(payload); break;
-        case "platform.panels.list": result = await platformPanelsList(payload); break;
-        case "platform.panel.create": result = await platformPanelCreate(payload); break;
-        case "platform.panel.get": result = await platformPanelGet(payload); break;
-        case "platform.panel.update": result = await platformPanelUpdate(payload); break;
-        case "platform.panel.delete": result = await platformPanelDelete(payload); break;
-        case "platform.panel.target": result = await platformPanelTarget(payload); break;
-        case "platform.shareLink": result = await platformShareLink(payload); break;
-        case "platform.sendCard": result = await platformSendCard(payload); break;
-        case "platform.recentMessages": result = await platformRecentMessages(payload); break;
-        case "platform.uploadMaterial": result = await platformUploadMaterial(payload); break;
-        case "platform.group.members": result = await platformGroupMembers(payload); break;
-        case "platform.mute.get": result = await platformMuteGet(payload); break;
-        case "platform.mute.set": result = await platformMuteSet(payload); break;
-        case "platform.mute.global": result = await platformMuteGlobal(payload); break;
-        case "platform.mute.adjust": result = await platformMuteAdjust(payload); break;
-        case "platform.group.removeMembers": result = await platformRemoveMembers(payload); break;
-        case "platform.join.requests": result = await platformJoinRequests(payload); break;
-        case "platform.join.approve": result = await platformJoinApprove(payload); break;
-        case "platform.join.strategies": result = await platformJoinStrategies(payload); break;
-        case "platform.join.strategy.create": result = await platformJoinStrategyCreate(payload); break;
-        case "platform.join.strategy.delete": result = await platformJoinStrategyDelete(payload); break;
-        case "platform.group.info": result = await platformGroupInfo(payload); break;
-        case "platform.group.member": result = await platformGroupMember(payload); break;
-        case "platform.bot.state": result = await platformBotState(payload); break;
-        case "platform.blacklist.list": result = await platformBlacklistList(payload); break;
-        case "platform.blacklist.set": result = await platformBlacklistSet(payload); break;
-        case "platform.join.strategy.patch": result = await platformJoinStrategyPatch(payload); break;
-        case "platform.join.strategy.execute": result = await platformJoinStrategyExecute(payload); break;
-        case "platform.strategy.whitelist": result = await platformStrategyWhitelist(payload); break;
-        case "platform.archiveChats": result = await platformArchiveChats(payload); break;
-        case "guild.list": result = await guildList(payload); break;
-        case "guild.info": result = await guildInfo(payload); break;
-        case "guild.channels": result = await guildChannels(payload); break;
-        case "guild.channel.get": result = await guildChannelGet(payload); break;
-        case "guild.channel.create": result = await guildChannelCreate(payload); break;
-        case "guild.channel.patch": result = await guildChannelPatch(payload); break;
-        case "guild.channel.delete": result = await guildChannelDelete(payload); break;
-        case "guild.members": result = await guildMembers(payload); break;
-        case "guild.member": result = await guildMember(payload); break;
-        case "guild.roles": result = await guildRoles(payload); break;
-        case "guild.role.create": result = await guildRoleCreate(payload); break;
-        case "guild.role.patch": result = await guildRolePatch(payload); break;
-        case "guild.role.delete": result = await guildRoleDelete(payload); break;
-        case "guild.role.member": result = await guildRoleMember(payload); break;
-        case "guild.message.send": result = await guildMessageSend(payload); break;
-        case "guild.mute.all": result = await guildMuteAll(payload); break;
-        case "guild.mute.member": result = await guildMuteMember(payload); break;
-        case "guild.mute.members": result = await guildMuteMembers(payload); break;
-        case "guild.setting.get": result = await guildSettingGet(payload); break;
-        case "guild.setting.put": result = await guildSettingPut(payload); break;
-        case "guild.message.delete": result = await guildMessageDelete(payload); break;
-        case "guild.channel.role.get": result = await guildChannelRoleGet(payload); break;
-        case "guild.channel.role.patch": result = await guildChannelRolePatch(payload); break;
-        case "guild.member.roles": result = await guildMemberRoles(payload); break;
-        case "guild.channel.online": result = await guildChannelOnline(payload); break;
-        case "guild.role.members": result = await guildRoleMembers(payload); break;
-        case "guild.member.delete": result = await guildMemberDelete(payload); break;
-        case "guild.apiPerm.get": result = await guildApiPermGet(payload); break;
-        case "guild.apiPerm.demand": result = await guildApiPermDemand(payload); break;
-        case "guild.announce.list": result = await guildAnnounceList(payload); break;
-        case "guild.announce.create": result = await guildAnnounceCreate(payload); break;
-        case "guild.announce.delete": result = await guildAnnounceDelete(payload); break;
-        case "guild.pin.add": result = await guildPinAdd(payload); break;
-        case "guild.pin.delete": result = await guildPinDelete(payload); break;
-        case "guild.pin.list": result = await guildPinList(payload); break;
-        case "guild.message.list": result = await guildMessageList(payload); break;
-        case "guild.schedule.list": result = await guildScheduleList(payload); break;
-        case "guild.schedule.get": result = await guildScheduleGet(payload); break;
-        case "guild.schedule.create": result = await guildScheduleCreate(payload); break;
-        case "guild.schedule.patch": result = await guildSchedulePatch(payload); break;
-        case "guild.schedule.delete": result = await guildScheduleDelete(payload); break;
-        case "guild.audio": result = await guildAudio(payload); break;
-        case "guild.forum.threads": result = await guildForumThreads(payload); break;
-        case "guild.forum.thread.get": result = await guildForumThreadGet(payload); break;
-        case "guild.forum.thread.create": result = await guildForumThreadCreate(payload); break;
-        case "guild.forum.thread.delete": result = await guildForumThreadDelete(payload); break;
-        case "guild.channelPerm.get": result = await guildChannelPermGet(payload); break;
-        case "guild.channelPerm.all": result = await guildChannelPermAll(payload); break;
-        case "moderation.config.get": result = await moderationGet(payload); break;
-        case "moderation.config.save": result = await moderationSave(payload); break;
-        case "moderation.logs": result = await moderationLogs(payload); break;
-        case "moderation.test": result = await moderationTest(payload); break;
-        case "join.auto.config.get": result = await joinApprovalGet(payload); break;
-        case "join.auto.config.save": result = await joinApprovalSave(payload); break;
-        case "join.auto.run": result = await joinApprovalRun(payload); break;
-        case "join.auto.logs": result = await joinApprovalLogs(payload); break;
-        case "guild.mod.config.get": result = await guildModGet(payload); break;
-        case "guild.mod.config.save": result = await guildModSave(payload); break;
-        case "guild.mod.logs": result = await guildModLogs(payload); break;
-        case "guild.keyword.config.get": result = await guildKeywordGet(payload); break;
-        case "guild.keyword.config.save": result = await guildKeywordSave(payload); break;
-        case "guild.keyword.logs": result = await guildKeywordLogs(payload); break;
-        case "guild.reply.config.get": result = await guildReplyGet(payload); break;
-        case "guild.reply.config.save": result = await guildReplySave(payload); break;
-        case "guild.reply.logs": result = await guildReplyLogs(payload); break;
-        case "ai.chat": result = await aiChat(payload); break;
-        case "ai.suggest": result = await aiSuggest(payload); break;
-        case "ai.stats": result = await aiStats(payload); break;
-        case "ai.logs": result = await aiLogs(payload); break;
-        case "stats.reset": {
-          const bot = await bots.resetCounters(typeof payload.appId === "string" ? payload.appId : undefined);
-          result = bot
-            ? { ok: true, data: { appId: bot.appId, counters: { ...bot.state.counters } } }
-            : { ok: false, error: "机器人不存在" };
-          break;
-        }
-        case "update.check": result = await updateCheck(); break;
-        case "update.apply": result = await updateApply(); break;
-        default: result = { ok: false, error: `unknown endpoint: ${endpoint}` };
-      }
+      result = await entry(payload);
     } catch (error) {
       logger.error(`[dsh-qqbot] RPC ${endpoint} 失败:`, error);
       result = { ok: false, error: error instanceof Error ? error.message : String(error) };

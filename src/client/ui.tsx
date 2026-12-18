@@ -41,11 +41,12 @@ export function TextArea(props: any) {
  * 说明（desc）必须回答「这项配置影响什么、什么时候生效」，不让用户靠猜。
  * wide=true 时控件通栏独占一行（置于标题/说明下方），供 textarea 等宽控件使用。
  */
-export function SettingRow(props: { label: string; desc: string; control: any; rowKey?: string; wide?: boolean }) {
+export function SettingRow(props: { label: string; desc?: string; control: any; rowKey?: string; wide?: boolean }) {
   return h("div", { className: `qbot-settingRow${props.wide ? " is-wide" : ""}`, key: props.rowKey },
     h("div", { className: "qbot-settingCopy" },
       h("span", { className: "qbot-settingTitle" }, props.label),
-      h("span", { className: "qbot-settingDesc" }, props.desc)),
+      // 说明可省略：一行自解释的配置不该再占一行废话（审核配置页就是这么用的）。
+      props.desc ? h("span", { className: "qbot-settingDesc" }, props.desc) : null),
     h("div", { className: `qbot-settingControl${props.wide ? " is-wide" : ""}` }, props.control));
 }
 
@@ -194,7 +195,8 @@ export const permissionOptions = (
 
 /** 弹窗编辑表单行：标签 + 控件 + 提示（提示写清「怎么填、影响什么」）。 */
 export function editRow(label: string, hint: string, control: any) {
-  return h("div", { className: "qbot-editRow" },
+  // title 里也放一份说明：定时编辑表单把提示行收起来后，鼠标悬停仍能看到。
+  return h("div", { className: "qbot-editRow", title: hint || undefined },
     h("span", { className: "qbot-editLabel" }, label),
     control,
     h("span", { className: "qbot-editHint" }, hint));

@@ -64,6 +64,8 @@ export function OverrideDialog(props: {
   rpcCall: RpcCall;
   /** 当前详情机器人（归档候选按机器人过滤）。 */
   appId: string;
+  /** 内嵌到设置页右侧内容区（不显示遮罩）。 */
+  embedded?: boolean;
   onClose: () => void;
   /** 保存：next 为整份 groupOverrides（空覆盖=删除该群键）；返回结果供弹窗决定是否关闭。 */
   onSave: (next: Record<string, Record<string, unknown>>, openid: string) => Promise<OverrideSaveResult> | OverrideSaveResult;
@@ -235,10 +237,11 @@ export function OverrideDialog(props: {
         }), true),
     ]));
 
-  return h("div", { className: "qbot-modalOverlay" },
+  return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },
     h("div", {
-      className: "qbot-modal qbot-modalWide qbot-ovModal",
-      role: "dialog", "aria-modal": "true", "aria-label": t("group.title"),
+      ...(props.embedded
+        ? { className: "qbot-modal qbot-modalWide qbot-ovModal is-embedded", role: "dialog", "aria-label": t("group.title") }
+        : { className: "qbot-modal qbot-modalWide qbot-ovModal", role: "dialog", "aria-modal": "true", "aria-label": t("group.title") }),
     },
       h("div", { className: "qbot-modalHead" },
         h("div", null,

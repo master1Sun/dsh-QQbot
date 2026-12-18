@@ -11,7 +11,7 @@
  *
  * 帮助文案用 zh/en 二元组，渲染时按当前语言选取（避免模块级 t() 冻结语言）。
  */
-import { MAX_REPLIES_CAP } from "../shared/passive-reply.js";
+import { MAX_REPLIES_CAP } from "./passive-reply.js";
 
 export type FieldType = "string" | "number" | "boolean" | "string[]" | "enum" | "object";
 
@@ -25,6 +25,10 @@ export interface ConfigFieldMeta {
   /** type=number 时的合法区间（含端点）。 */
   min?: number;
   max?: number;
+  /** 设置页「设置行」标题用的 i18n 键（界面里直接展示该字段的场合）。 */
+  labelKey?: string;
+  /** 设置页「设置行」下方短说明用的 i18n 键（与下面 help 的长文案分开：界面要短，帮助面板要全）。 */
+  hintKey?: string;
   /** [中文, English] 主说明：这个字段是干什么的。 */
   help: readonly [string, string];
   /** [中文, English] 配置示例：推荐写法 / 典型值。 */
@@ -63,11 +67,11 @@ const ENUM_LOCALE = ["zh", "en"] as const;
  */
 export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
   // ── 会话与模型 ──────────────────────────────────────────────────────────
-  { key: "workspacePath", group: "session", type: "string",
+  { key: "workspacePath", group: "session", type: "string", labelKey: "session.workspace",
     help: ["Agent 工作区绝对路径，留空使用宿主默认工作区。设置页有目录选择器可直接挑。", "Absolute path to the agent workspace; empty = host default. Use the directory picker in settings."],
     example: ["D:\\projects\\mybot（Windows）或 /home/me/agent（Linux）", "D:\\projects\\mybot (Windows) or /home/me/agent (Linux)"],
     notes: ["路径必须真实存在且可读写；填了不存在的目录会导致会话启动失败。留空最省心。", "The path must exist and be readable/writable; a bad path prevents the session from starting. Leave empty to be safe."] },
-  { key: "agentPreset", group: "session", type: "string",
+  { key: "agentPreset", group: "session", type: "string", labelKey: "session.preset",
     help: ["Agent 预设 id，留空跟随宿主默认。可选值见设置页下拉。", "Agent preset id; empty = host default. See the dropdown in settings."],
     example: ["留空（默认）", "empty (default)"],
     notes: ["手填了下拉里没有的 id，会被宿主忽略或导致该会话加载失败，建议用下拉选。", "An id not in the dropdown is ignored or may break the session; prefer the dropdown."] },
@@ -75,7 +79,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["工作区权限：会话的沙箱 + 审批权限预设 id，每个机器人独立。留空跟随宿主默认权限。设置页有下拉可直接选。", "Workspace permission: the sandbox + approval preset id for this bot's sessions. Empty = host default. Use the dropdown in settings."],
     example: ["workspace-write（默认，仅可在工作区内修改）", "workspace-write (default, write inside the workspace only)"],
     notes: ["常用取值：read-only=仅可查看；workspace-write=工作区内修改；danger-full-access=完全权限（不做审批）；auto=自动审查（实验性）。填了宿主不存在的 id 会让权限注入被跳过并回落到宿主默认。改完只对新建会话生效。", "Common values: read-only; workspace-write; danger-full-access (no approval prompts); auto (experimental review). An id the host does not know is skipped and falls back to the host default. Applies to new sessions only."] },
-  { key: "model", group: "session", type: "string",
+  { key: "model", group: "session", type: "string", labelKey: "session.model",
     help: ["显式模型路由，格式 \"provider/model[:输出token上限]\"，留空跟随默认模型。", "Explicit model route, format \"provider/model[:maxTokens]\"; empty = default model."],
     example: ["openai/gpt-4o:4096", "openai/gpt-4o:4096"],
     notes: ["缺少 \"/\" 或模型名写错会导致所有回复失败；冒号后是单次输出 token 上限，省略则用模型默认。", "Missing \"/\" or a bad model name breaks all replies. The part after \":\" is the max output tokens; omit to use the model default."] },
@@ -107,11 +111,15 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["回复是否用 QQ Markdown（msg_type=2）发送。开启则所有回复都用 Markdown，关闭则全部走纯文本。", "Whether replies are sent as QQ Markdown (msg_type=2). On sends every reply as Markdown; off sends everything as plain text."],
     example: ["true（默认，全部用 Markdown）", "true (default, all replies as Markdown)"],
     notes: ["被平台拒绝时自动降级纯文本，无需手动关闭。", "Rejected Markdown falls back to plain text automatically."] },
+  { key: "streamReply", group: "reply", type: "boolean",
+    help: ["单聊流式回复：模型边写边把正文推给 QQ，同一条气泡原地变长（打字机效果），写完自动收尾。", "Streaming replies in direct chat: the bot pushes text as the model writes, so one bubble grows in place like a typewriter, then finishes automatically."],
+    example: ["true（默认，单聊流式）", "true (default, stream in direct chat)"],
+    notes: ["平台只对单聊开放流式接口，群聊仍是一次性分片发送；超出单条上限（replyChunkChars）的部分会正常续发。一帧都没发成、平台未开通该能力、或入站消息超过 5 分钟时自动回退普通发送，内容不丢；连续失败两次会暂停 10 分钟再试。开启语音回复（ttsReply）时流式让位给语音。", "Only direct chat has the streaming API; groups still get one-shot chunks. Text beyond replyChunkChars continues as normal messages. If no frame lands, the capability is missing, or the inbound message is older than 5 minutes, it falls back to normal sending without losing content; two failures in a row pause streaming for 10 minutes. Streaming yields to a voice reply when ttsReply is on."] },
   { key: "quoteReply", group: "reply", type: "enum", options: ENUM_QUOTE,
     help: ["出站引用范围（仅群聊）。", "Outbound quote scope (groups only)."],
     example: ["\"at\"（默认，仅 @ 回复引用）", "\"at\" (default, quote @ replies only)"],
     notes: ["off=不引用；at=仅 @ 回复引用；all=每条回复都引用，视觉更啰嗦。填其它值会保存失败。", "off=none; at=@ replies only; all=quote every reply (more verbose). Other values fail validation."] },
-  { key: "quoteMaxChars", group: "reply", type: "number", min: 20, max: 1000,
+  { key: "quoteMaxChars", group: "reply", type: "number", min: 20, max: 1000, labelKey: "policy.quoteLimit", hintKey: "policy.quoteLimitHint",
     help: ["入站引用注入模型的被引用原文字数上限，超长截断。", "Max chars of quoted original text injected into the model; truncated if longer."],
     example: ["120（默认）", "120 (default)"],
     notes: ["调太小引用被截得看不懂，调太大增加 token 消耗；必须是 20–1000 的整数。", "Too small truncates quotes unintelligibly; too large costs more tokens. Must be an integer in 20–1000."] },
@@ -135,7 +143,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["发给 QQ 用户的回复文案语言。", "Language of reply text sent to QQ users."],
     example: ["\"zh\"（默认，中文）", "\"zh\" (default, Chinese)"],
     notes: ["只影响发给用户的回复语言，不影响设置页界面语言；填其它值会保存失败。", "Affects only replies to users, not the settings UI language. Other values fail validation."] },
-  { key: "atContextMessages", group: "reply", type: "number", min: 0, max: 50,
+  { key: "atContextMessages", group: "reply", type: "number", min: 0, max: 50, labelKey: "tune.atContext", hintKey: "tune.atContextHint",
     help: ["群内 @ 机器人时附带的最近消息条数。", "How many recent group messages to attach on @ mention."],
     example: ["10（默认）", "10 (default)"],
     notes: ["0=不附带历史；调太大每次 @ 都带一堆消息，显著增加 token，必须是 0–50 的整数。", "0=no history. Too large drags in many messages per @ and costs more tokens. Integer 0–50."] },
@@ -145,27 +153,27 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     notes: ["调太大长群的内存占用与 token 都会上升；0=不缓存上下文。必须是 0–200 的整数。", "Too large raises memory and token cost in busy groups. 0=no context. Integer 0–200."] },
 
   // ── 节奏与调优 ──────────────────────────────────────────────────────────
-  { key: "valueThreshold", group: "pacing", type: "number", min: 0, max: 10,
+  { key: "valueThreshold", group: "pacing", type: "number", min: 0, max: 10, labelKey: "tune.groupValueThreshold", hintKey: "tune.groupValueThresholdHint",
     help: ["全量回复的价值评分阈值：达到才回复。", "Value-score threshold for full-group replies."],
     example: ["5（默认）", "5 (default)"],
     notes: ["调高回复更少、更省 token；设 0 则几乎每条都回、用量激增。必须是 0–10 的整数。", "Higher = fewer replies and less token; 0 replies to nearly everything. Integer 0–10."] },
-  { key: "groupCooldownMs", group: "pacing", type: "number", min: 0, max: 1800000,
+  { key: "groupCooldownMs", group: "pacing", type: "number", min: 0, max: 1800000, labelKey: "tune.minGroupInterval", hintKey: "tune.minGroupIntervalHint",
     help: ["同群两次全量回复的最小间隔（毫秒），@ 回复不受此限。", "Min interval between two full-group replies in ms; @ replies exempt."],
     example: ["60000（默认，1 分钟）", "60000 (default, 1 minute)"],
     notes: ["单位是毫秒（60000=1 分钟，上限 1800000=30 分钟）；调太小群内回复过于频繁，容易被平台限流。", "Unit is ms (60000=1 min, max 1800000=30 min). Too small spams replies and may hit rate limits."] },
-  { key: "senderCooldownMs", group: "pacing", type: "number", min: 0, max: 1800000,
+  { key: "senderCooldownMs", group: "pacing", type: "number", min: 0, max: 1800000, labelKey: "tune.sameSenderInterval", hintKey: "tune.sameSenderIntervalHint",
     help: ["同一发送者两次被全量回复的最小间隔（毫秒）。", "Min interval between full-group replies to the same sender in ms."],
     example: ["30000（默认，30 秒）", "30000 (default, 30 seconds)"],
     notes: ["专门防单人刷屏；0=不限制同一人。单位毫秒，上限 1800000（30 分钟）。", "Prevents one person from spamming. 0=no limit. Unit ms, max 1800000 (30 min)."] },
-  { key: "replyChunkChars", group: "pacing", type: "number", min: 200, max: 4000,
+  { key: "replyChunkChars", group: "pacing", type: "number", min: 200, max: 4000, labelKey: "tune.chunkChars", hintKey: "tune.chunkCharsHint",
     help: ["单条回复的最大字符数，超长自动分条发送。", "Max chars per reply message; longer replies are split."],
     example: ["1000（默认）", "1000 (default)"],
     notes: ["太小会把回复拆成很多条刷屏，太大可能超过 QQ 单条消息长度上限被拒。必须是 200–4000 的整数。", "Too small splits replies into many messages; too large may exceed QQ's per-message limit. Integer 200–4000."] },
-  { key: "maxRepliesPerMessage", group: "pacing", type: "number", min: 1, max: MAX_REPLIES_CAP,
+  { key: "maxRepliesPerMessage", group: "pacing", type: "number", min: 1, max: MAX_REPLIES_CAP, labelKey: "tune.maxReplies", hintKey: "tune.maxRepliesHint",
     help: ["单条用户消息最多触发几条回复。", "Max replies per user message."],
     example: ["5（默认）", "5 (default)"],
     notes: ["群默认上限 5 次；机器人为该群群主/管理员时平台放宽到 50 次（官方 20261117）；单聊每条消息固定 4 次。群内设为 ≥10 且机器人为该群群主/管理员时，助手会「边生成边发」分段提前发送（每段占 1 次）。填超过 50 会被校验拦下；调小可减少刷屏和用量。", "Groups default to 5; the platform raises the cap to 50 when the bot is the group owner/admin (official 2026-11-17 change). Direct chats are fixed at 4. In groups, a value ≥ 10 lets the bot send each finished section as it is written (when it is the group owner/admin), one reply slot per section. Values above 50 fail validation; lower values reduce spam and usage."] },
-  { key: "quotaPerDay", group: "pacing", type: "number", min: 0, max: 100000,
+  { key: "quotaPerDay", group: "pacing", type: "number", min: 0, max: 100000, labelKey: "quota.daily", hintKey: "quota.dailyHint",
     help: ["主动消息每日配额，超出后停止主动发送并告警。", "Daily proactive-message quota; stops sending with an alert when exceeded."],
     example: ["50（默认）", "50 (default)"],
     notes: ["只限制主动消息，被动回复不受影响；0=不限制（可能产生额外费用）。", "Limits proactive messages only; passive replies are unaffected. 0=unlimited (may cost more)."] },
@@ -229,6 +237,10 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["收到文本类文件（txt/md/json/csv/代码等）时下载并截取内容注入模型。", "Download and inject text files (txt/md/json/csv/code) into the model context."],
     example: ["true（默认，读取文本）", "true (default, read text)"],
     notes: ["只处理文本类文件，二进制文件会被跳过；读取大文件会截取片段并增加 token。", "Only text files are read; binaries are skipped. Large files are truncated and cost tokens."] },
+  { key: "forceVerifyImage", group: "voice", type: "boolean",
+    help: ["发图时强制先走平台的图片校验再发送，用于图片被平台判违规而拒发的场景。", "Verify images with the platform before sending, for cases where QQ rejects an image as non-compliant."],
+    example: ["false（默认，直接发）", "false (default, send directly)"],
+    notes: ["开启后每张图多一次校验请求，发送会略慢；只在图片经常被判违规时才需要。", "On adds one verification request per image (slightly slower); only needed when images are often rejected."] },
 
   // ── 功能开关 ────────────────────────────────────────────────────────────
   { key: "approvalButtons", group: "features", type: "boolean",
@@ -442,3 +454,6 @@ function typeDetail(meta: ConfigFieldMeta): string {
   if (meta.type === "number") return `[${meta.min ?? "-∞"}, ${meta.max ?? "∞"}]`;
   return "";
 }
+
+/** 字段 key 清单：宿主侧 BOT_CONFIG_FIELDS 直接引用它，避免与字段表脱节。 */
+export const CONFIG_FIELD_KEYS: readonly string[] = CONFIG_FIELDS.map((f) => f.key);

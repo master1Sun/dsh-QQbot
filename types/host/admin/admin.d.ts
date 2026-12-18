@@ -92,6 +92,9 @@ export declare function createAdminService(ctx: AdminServiceContext): {
                 daily: {
                     [x: string]: number;
                 };
+                hourly: {
+                    [x: string]: number;
+                };
                 pendingReplies: number;
                 boundSessions: number;
                 groupBuffers: {
@@ -123,6 +126,7 @@ export declare function createAdminService(ctx: AdminServiceContext): {
                     archiveMediaMaxVideoMB?: number;
                     archiveMediaMaxFileMB?: number;
                     markdownReply?: boolean;
+                    streamReply?: boolean;
                     quoteReply?: "off" | "at" | "all";
                     quoteMaxChars?: number;
                     respondToBots?: boolean;

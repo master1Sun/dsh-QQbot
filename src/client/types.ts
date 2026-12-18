@@ -39,6 +39,8 @@ export interface BotInfo {
   counters: { received: number; sessions: number; replies: number; proactive: number; errors: number };
   /** 近 N 天每日收到消息数，形如 { "2026-11-20": 12 }（按上海日期）。 */
   daily: Record<string, number>;
+  /** 近 N 小时每小时收到消息数，形如 { "2026-11-20T14": 3 }（按上海时间；旧版本宿主可能不带）。 */
+  hourly?: Record<string, number>;
   pendingReplies: number;
   boundSessions: number;
   groupBuffers: Array<{ openid: string; buffered: number }>;

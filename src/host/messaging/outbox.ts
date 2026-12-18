@@ -98,7 +98,7 @@ export class Outbox {
         }
       }
     }
-    if (sent > 0 || dropped > 0) await this.#save();
+    if (sent > 0 || dropped > 0 || pending.length > 0) await this.#save();
     return { sent, dropped };
   }
 }

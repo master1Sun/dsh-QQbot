@@ -14,6 +14,8 @@ import type { RpcCall } from "../types.js";
 export declare function ConfigManifestDialog(props: {
     appId: string;
     rpcCall: RpcCall;
+    /** 内嵌到设置页右侧内容区（不显示遮罩）。 */
+    embedded?: boolean;
     onClose: () => void;
     /** 保存成功后由父组件刷新配置并提示。 */
     onSaved: () => void;

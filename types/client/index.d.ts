@@ -1,24 +1,24 @@
 /**
- * dsh-qqbot 设置界面 — 挂进 DSH 设置页「QQ 机器人」。
+ * dsh-qqbot 界面入口：两个注册点、同一份宿主状态。
  *
- * 界面完全模仿 @xmanrui/dsh-im 的客户端设置面板（无左侧导航栏，仅右侧面板）：
- * 标题栏品牌区 + 卡片 radius 14 + #1677ff 主色 + 状态圆点 + 分段 Tab +
- * 编号步骤列表 + 等宽输入框，配色/字体/阴影全部对齐 dsh-im 的
- * --dsw-alias-* 设计令牌（含浅色回退）。
+ *   1) 左侧栏工作台（sidebar.panellist + main，本项目的主界面）：
+ *      完整能力都在这里——机器人列表、概览、归档、定时、配置、平台。
+ *   2) 设置菜单分区（settings.section id=qqbot，见 views/scan-connect.tsx）：
+ *      只做「扫码接入 + 连接状态」，手填凭据与多机器人管理不重复放一份。
  *
- * 结构（多机器人）：
- *   机器人列表 → 点击卡片进详情（连接状态 / 行为配置）
- *   「添加机器人」→ 分段 Tab（扫码登录 | 手动填写），配置成功才开放行为配置。
- * 所有可枚举配置（工作区 / 模型 / Preset / 数值参数）均为下拉选择。
+ * 工作台布局：**左右分栏**（不再有任何弹窗）。
+ *   左栏  ── 机器人列表（选中态 + 状态点）（左栏只放机器人列表）
+ *   右栏  ── 当前导航项的内容（概览 / 归档 / 定时 / 配置 / 平台 / 频道）
+ *
+ * 设计约束（改之前先看）：
+ *   1) 子功能一律是右栏里的一个视图，不允许再开遮罩弹窗；
+ *      各子组件（归档 / 配置清单 / 按群覆盖 / 目录选择）都支持 `embedded`。
+ *   2) 配置项变更即保存热生效（config.save）；左栏导航只切换视图，不触发网络请求。
+ *   3) 所有文案走 i18n；模块顶层不得求值 t()（会冻结语言）。
  *
  * 通过 connection.rpc 与 host 管理服务通信（/qqbot-settings 通道）。
- * 模块契约对齐 dsh-im / dsh 0.1.5-rc.1：导出 name/apply/inject，
- * ctx.slots.inject("settings.section", () => ctx.slots.register(spec, 函数组件))。
- *
- * 模块拆分（单一入口不变：src/client/index.tsx，esbuild 打包为 lib/client.js）：
- *   types.ts / meta.ts / glyphs.tsx / ui.tsx / styles.ts — 类型、配置元数据、
- *   图标、基础控件与工具、样式表；add-bot-view.tsx — 添加机器人视图；
- *   dialogs/*.tsx — 目录选择 / 定时消息 / 按群覆盖 / 消息归档四个弹窗。
+ * 模块契约对齐 dsh / dsh-im：导出 name/apply/inject，
+ * ctx.slots.inject("settings.section", () => ctx.slots.register(spec, 组件))。
  */
 import * as React from "react";
 import { type RpcCall } from "./types.js";

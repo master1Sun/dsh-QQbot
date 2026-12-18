@@ -16,7 +16,7 @@ import type { RpcCall } from "../types.js";
 import {
   CONFIG_FIELDS, CONFIG_GROUPS, expectText, parseAndValidate,
   type ConfigFieldMeta, type ManifestIssue,
-} from "../config-manifest.js";
+} from "../../shared/config-schema.js";
 
 /** 帮助说明用的语言下标：0=中文，1=英文。 */
 type Lang = 0 | 1;
@@ -71,6 +71,8 @@ const HELP_LABELS = {
 export function ConfigManifestDialog(props: {
   appId: string;
   rpcCall: RpcCall;
+  /** 内嵌到设置页右侧内容区（不显示遮罩）。 */
+  embedded?: boolean;
   onClose: () => void;
   /** 保存成功后由父组件刷新配置并提示。 */
   onSaved: () => void;
@@ -89,6 +91,8 @@ export function ConfigManifestDialog(props: {
   const [notice, setNotice] = React.useState<{ tone: "error" | "success"; text: string } | null>(null);
   const [query, setQuery] = React.useState("");
   const [collapsed, setCollapsed] = React.useState<Record<string, boolean>>({});
+  /** 刚从右侧帮助点过来的行号：行号槽亮一下，1.8 秒后自动熄。 */
+  const [hitLine, setHitLine] = React.useState(0);
 
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = React.useRef<HTMLDivElement | null>(null);
@@ -145,6 +149,38 @@ export function ConfigManifestDialog(props: {
     const timer = window.setTimeout(() => setNotice(null), 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  React.useEffect(() => {
+    if (!hitLine) return;
+    const timer = window.setTimeout(() => setHitLine(0), 1800);
+    return () => window.clearTimeout(timer);
+  }, [hitLine]);
+
+  /**
+   * 点击右侧字段帮助：在左侧 JSON 里定位该字段。
+   * 选中字段名（textarea 里只能靠选区高亮）、把行号槽对应行点亮、同时滚到可视区上三分之一处。
+   */
+  const locateKey = (key: string) => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const lines = text.split("\n");
+    const quoted = `"${key}"`;
+    // 顶层字段固定两个空格缩进；找不到再看任意位置（用户改过排版也能命中）。
+    let line = lines.findIndex((l) => l.startsWith(`  ${quoted}:`));
+    if (line < 0) line = lines.findIndex((l) => l.includes(quoted));
+    if (line < 0) return;
+    let offset = 0;
+    for (let i = 0; i < line; i++) offset += lines[i].length + 1;
+    const col = Math.max(0, lines[line].indexOf(quoted));
+    ta.focus();
+    ta.setSelectionRange(offset + col, offset + col + quoted.length);
+    const cs = window.getComputedStyle(ta);
+    const lineHeight = Number.parseFloat(cs.lineHeight) || 20;
+    const padTop = Number.parseFloat(cs.paddingTop) || 0;
+    ta.scrollTop = Math.max(0, padTop + line * lineHeight - ta.clientHeight / 3);
+    if (gutterRef.current) gutterRef.current.scrollTop = ta.scrollTop;
+    setHitLine(line + 1);
+  };
 
   /** 点击错误条目：定位并选中编辑器里对应的字段名。 */
   const locateIssue = (issue: ManifestIssue) => {
@@ -233,7 +269,12 @@ export function ConfigManifestDialog(props: {
         ? h("div", { className: "qbot-cmHelpFields" },
             fields.map((m) => {
               const limit = limitValue(m);
-              return h("div", { className: "qbot-cmHelpField", key: m.key },
+              return h("button", {
+                type: "button", key: m.key,
+                className: "qbot-cmHelpField qbot-cmHelpFieldBtn",
+                title: t("manifest.locateHint"),
+                onClick: () => locateKey(m.key),
+              },
                 h("div", { className: "qbot-cmHelpFieldTop" },
                   h("code", { className: "qbot-cmHelpKey", title: m.key }, m.key),
                   h("span", { className: "qbot-cmHelpType" }, typeBadge(m, lang))),
@@ -258,20 +299,24 @@ export function ConfigManifestDialog(props: {
         : null);
   };
 
-  return h("div", { className: "qbot-modalOverlay" },
+  return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },
     h("div", {
-      className: "qbot-modal qbot-cmModal",
-      role: "dialog", "aria-modal": "true", "aria-label": t("manifest.title"),
+      ...(props.embedded
+        ? { className: "qbot-modal qbot-cmModal is-embedded", role: "dialog", "aria-label": t("manifest.title") }
+        : { className: "qbot-modal qbot-cmModal", role: "dialog", "aria-modal": "true", "aria-label": t("manifest.title") }),
     },
       // ── 头部 ──
       h("div", { className: "qbot-modalHead" },
         h("div", null,
           h("strong", null, t("manifest.title")),
           h("p", null, t("manifest.hint"))),
-        h("button", {
-          className: "qbot-modalClose", type: "button",
-          "aria-label": t("common.close"), onClick: onClose,
-        }, "×")),
+        // 内嵌成 tab 之后没有「关闭」可言：切 tab 就走，× 只在弹窗形态下渲染。
+        props.embedded
+          ? null
+          : h("button", {
+              className: "qbot-modalClose", type: "button",
+              "aria-label": t("common.close"), onClick: onClose,
+            }, "×")),
 
       // ── 主体：左编辑器 / 右帮助 ──
       h("div", { className: "qbot-cmBody" },
@@ -288,7 +333,8 @@ export function ConfigManifestDialog(props: {
               Array.from({ length: lineCount }, (_, i) =>
                 h("div", {
                   key: i,
-                  className: errorLines.has(i + 1) ? "is-err" : "",
+                  className: [errorLines.has(i + 1) ? "is-err" : "", hitLine === i + 1 ? "is-hit" : ""]
+                    .filter(Boolean).join(" "),
                 }, String(i + 1)))),
             h("textarea", {
               ref: textareaRef,
@@ -345,10 +391,13 @@ export function ConfigManifestDialog(props: {
             className: "qbot-btn", type: "button",
             disabled: loading || saving, onClick: () => void reload(),
           }, t("manifest.reload")),
-          h("button", {
-            className: "qbot-btn", type: "button",
-            disabled: saving, onClick: onClose,
-          }, t("common.cancel")),
+          // 「取消」= 关掉弹窗；内嵌成 tab 后无窗可关，藏掉（要丢弃改动就点「重新加载」）。
+          props.embedded
+            ? null
+            : h("button", {
+                className: "qbot-btn", type: "button",
+                disabled: saving, onClick: onClose,
+              }, t("common.cancel")),
           h("button", {
             className: "qbot-btn qbot-btnPrimary", type: "button",
             disabled: loading || saving || issues.length > 0,

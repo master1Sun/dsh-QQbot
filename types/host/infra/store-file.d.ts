@@ -52,6 +52,8 @@ export interface StoredBotConfig {
     archiveMediaMaxFileMB?: number;
     /** 回复优先用 QQ Markdown。 */
     markdownReply?: boolean;
+    /** 单聊流式回复（边生成边推帧到 stream_messages，同一条气泡原地变长）。 */
+    streamReply?: boolean;
     /** 出站引用范围：off=不引用；at=仅群 @；all=群聊全部回复。 */
     quoteReply?: "off" | "at" | "all";
     /** 引用原话的字数上限（20–1000）。 */
@@ -126,14 +128,10 @@ export interface StoredBotConfig {
     groupOverrides?: Record<string, unknown>;
     [key: string]: unknown;
 }
-/** 行为配置字段（config.get / config.save 序列化时统一引用，不含传输/凭据字段）。 */
-export declare const BOT_CONFIG_FIELDS: readonly ["workspacePath", "agentPreset", "permissionPreset", "model", "secretEnv", "allowC2c", "allowGroups", "allowUsers", "atContextMessages", "groupBufferMax", "replyChunkChars", "maxRepliesPerMessage", "proactiveFallback", "archiveEnabled", "archiveMedia", "archiveMediaMaxImageMB", "archiveMediaMaxVideoMB", "archiveMediaMaxFileMB", "markdownReply", "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs", "quoteReply", "quoteMaxChars", "respondToBots", "multimodalInbound", "voiceTranscription", "asrEndpoint", "sttBaseUrl", "sttApiKey", "sttModel", "ttsReply", "ttsBaseUrl", "ttsApiKey", "ttsModel", "ttsVoice", "typingIndicator", "approvalButtons", "fileIngestion", "welcomeEnabled", "welcomeMessage", "reactionRecall", "bannedWords", "memoryEnabled", "quotaPerDay", "replyLocale", "scheduleMaxPerChat", "guildMessageEvents", "forumEvents", "sanitizeReplies", "ssrfGuard", "localPathWhitelist", "permissionInjection", "permissionAdmins", "groupOverrides"];
-/**
- * 行为配置默认值（与 config.ts resolveConfig 的缺省值一致）。
- * 建库 / 加载时把每个机器人 config 补齐到这份完整结构，使 bots.json 自包含、
- * 可直接作为文档阅读，避免「只存了改过的字段、其余靠运行时默认值」导致配置文件不全。
- * 注意：仅补齐「缺失」的字段，绝不强覆盖已显式设置的值。
- */
+/** 行为配置字段（config.get / config.save 序列化时统一引用，不含传输/凭据字段）。
+ *  从 shared/config-schema 派生——字段表只有一份，新增字段只改那一处。 */
+export declare const BOT_CONFIG_FIELDS: readonly string[];
+/** 行为配置默认值：从 shared/config-defaults 派生（单一事实来源）。 */
 export declare const DEFAULT_BEHAVIOR_CONFIG: StoredBotConfig;
 /** 把行为配置补齐到完整结构（只填缺失键），返回是否发生过补齐。 */
 export declare function ensureCompleteConfig(config: StoredBotConfig): {

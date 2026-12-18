@@ -115,6 +115,8 @@ export class BotRuntimeManager {
   readonly #statsSaved = new Map<string, string>();
   /** appId → 最近一次落盘的按天计数快照。 */
   readonly #statsDailySaved = new Map<string, string>();
+  /** appId → 最近一次落盘的按小时计数快照。 */
+  readonly #statsHourlySaved = new Map<string, string>();
   #statsTimer: ReturnType<typeof setInterval> | null = null;
   #syncing: Promise<void> | null = null;
   #primaryAppId = "";
@@ -393,9 +395,10 @@ export class BotRuntimeManager {
 
   /** 读回持久计数并与内存取 max 合并（启动时调用，异步不阻塞建连）。 */
   async #restoreCounters(bot: BotRuntime): Promise<void> {
-    const [saved, savedDaily] = await Promise.all([
+    const [saved, savedDaily, savedHourly] = await Promise.all([
       this.#stats.load(bot.appId),
       this.#stats.loadDaily(bot.appId),
+      this.#stats.loadHourly(bot.appId),
     ]);
     const counters = bot.state.counters;
     for (const key of Object.keys(ZERO_COUNTERS) as (keyof typeof ZERO_COUNTERS)[]) {
@@ -404,6 +407,10 @@ export class BotRuntimeManager {
     // 按天计数按天取 max 合并（同一天重启后继续累加，跨天各算各的）。
     for (const [day, n] of Object.entries(savedDaily)) {
       if (n > (bot.state.dailyReceived[day] ?? 0)) bot.state.dailyReceived[day] = n;
+    }
+    // 按小时计数同理（同一小时取 max，跨小时互不影响）。
+    for (const [hour, n] of Object.entries(savedHourly)) {
+      if (n > (bot.state.hourlyReceived[hour] ?? 0)) bot.state.hourlyReceived[hour] = n;
     }
   }
 
@@ -421,26 +428,12 @@ export class BotRuntimeManager {
         this.#statsDailySaved.set(bot.appId, dailyJson);
         await this.#stats.saveDaily(bot.appId, bot.state.dailyReceived);
       }
+      const hourlyJson = JSON.stringify(bot.state.hourlyReceived);
+      if (this.#statsHourlySaved.get(bot.appId) !== hourlyJson) {
+        this.#statsHourlySaved.set(bot.appId, hourlyJson);
+        await this.#stats.saveHourly(bot.appId, bot.state.hourlyReceived);
+      }
     }
-  }
-
-  /**
-   * 复位某机器人的运行统计（设置界面「复位」按钮）：内存清零 + 立即落盘。
-   * 不传 appId 复位主机器人。返回被复位的机器人；不存在返回 undefined。
-   */
-  async resetCounters(appId?: string): Promise<BotRuntime | undefined> {
-    const bot = appId ? this.get(appId) : this.primary();
-    if (!bot) return undefined;
-    bot.state.counters = { received: 0, sessions: 0, replies: 0, proactive: 0, errors: 0 };
-    bot.state.dailyReceived = {};
-    this.#statsSaved.set(bot.appId, JSON.stringify(bot.state.counters));
-    this.#statsDailySaved.set(bot.appId, JSON.stringify(bot.state.dailyReceived));
-    await Promise.all([
-      this.#stats.save(bot.appId, bot.state.counters),
-      this.#stats.saveDaily(bot.appId, bot.state.dailyReceived),
-    ]);
-    this.#options.logger.info(`[dsh-qqbot] 机器人 ${bot.appId} 的运行统计已复位`);
-    return bot;
   }
 
   async stopAll(): Promise<void> {

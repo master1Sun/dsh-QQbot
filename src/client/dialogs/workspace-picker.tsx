@@ -1,7 +1,8 @@
 /**
- * 工作区目录选择弹窗（host: workspace.browse，只读逐级浏览）。
- * 浏览状态自包含：挂载时从 initialPath 开始浏览；选定后回调 onPick(dir)，
- * 由父组件负责保存配置、提示并关闭弹窗。
+ * 工作区目录选择（host: workspace.browse，只读逐级浏览）。
+ *
+ * 弹窗形态：单击选中、双击下钻，底部「取消 / 确认」；Esc 或点遮罩空白处关闭。
+ * 选定后回调 onPick(dir)，由父组件负责保存配置与提示。
  */
 import * as React from "react";
 import { h, t } from "../i18n/index.js";
@@ -27,7 +28,7 @@ export function WorkspacePickerDialog(props: {
   /** 打开时浏览的初始目录（机器人当前 workspacePath，空串=从默认根开始）。 */
   initialPath: string;
   onClose: () => void;
-  /** 选定目录：父组件保存配置、提示并关闭弹窗。 */
+  /** 选定目录：父组件保存配置、提示并关闭。 */
   onPick: (dir: string) => void;
 }) {
   const { rpcCall, initialPath, onClose, onPick } = props;
@@ -65,54 +66,69 @@ export function WorkspacePickerDialog(props: {
     void browseTo(initialPath || undefined);
   }, []);
 
-    return h("div", { className: "qbot-modalOverlay" },
-          h("div", { className: "qbot-modal", role: "dialog", "aria-modal": "true", "aria-label": t("picker.title") },
-            h("div", { className: "qbot-modalHead" },
-              h("div", null,
-                h("strong", null, t("picker.title")),
-                h("p", null, t("picker.subtitle"))),
-              h("button", { className: "qbot-modalClose", type: "button", "aria-label": t("common.close"), onClick: onClose }, "×")),
-            h("div", { className: "qbot-modalPath qbot-mono" },
-              picker.loading
-                ? t("common.loading")
-                : (picker.selected
-                    || (picker.path === COMPUTER_PATH ? t("picker.computer") : picker.path)
-                    || "—")),
-            // 目录行包一层滚动容器：外层 .qbot-modalList 是 overflow:hidden 的定高框，
-            // 不包内层 .qbot-modalListScroll(overflow-y:auto) 时内容超长会被裁掉、无滚动条。
-            h("div", { className: `qbot-modalList${picker.loading && picker.dirs.length > 0 ? " is-refreshing" : ""}` },
-              h("div", { className: "qbot-modalListScroll" },
-                picker.error
-                  ? h("div", { className: "qbot-modalState qbot-modalError" }, picker.error)
-                  : picker.loading && picker.dirs.length === 0
-                    ? h("div", { className: "qbot-modalState" }, h("span", { className: "qbot-spinner", "aria-hidden": "true" }), t("picker.loading"))
-                    : [
-                        picker.parent
-                          ? h("button", { key: "__up", type: "button", className: "qbot-dirRow", onClick: () => void browseTo(picker.parent ?? undefined) },
-                              h(FolderUpGlyph), t("picker.upOneLevel"))
-                          : null,
-                        picker.dirs.map((d) =>
-                          h("button", {
-                            key: d.path, type: "button",
-                            className: `qbot-dirRow${picker.selected === d.path ? " is-selected" : ""}`,
-                            title: t("picker.rowHint"),
-                            onClick: () => setPicker((prev) => (prev ? { ...prev, selected: d.path } : prev)),
-                            onDoubleClick: () => void browseTo(d.path),
-                          },
-                            h(FolderGlyph), d.name)),
-                        !picker.loading && picker.dirs.length === 0
-                          ? h("div", { className: "qbot-modalState" }, t("picker.emptyDirs"))
-                          : null,
-                      ])),
-            h("div", { className: "qbot-modalFoot" },
-              h("span", { className: "qbot-hint" }, t("picker.footerHint")),
-              h("div", { className: "qbot-viewActions" },
-                h("button", { className: "qbot-btn", type: "button", onClick: onClose }, t("common.cancel")),
+  // 弹窗收口：Esc 关闭（点遮罩空白处关闭在下面 onClick 里判断）。
+  React.useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const list = h("div", { className: `qbot-modalList${picker.loading && picker.dirs.length > 0 ? " is-refreshing" : ""}` },
+    h("div", { className: "qbot-modalListScroll" },
+      picker.error
+        ? h("div", { className: "qbot-modalState qbot-modalError" }, picker.error)
+        : picker.loading && picker.dirs.length === 0
+          ? h("div", { className: "qbot-modalState" }, h("span", { className: "qbot-spinner", "aria-hidden": "true" }), t("picker.loading"))
+          : [
+              picker.parent
+                ? h("button", { key: "__up", type: "button", className: "qbot-dirRow", onClick: () => void browseTo(picker.parent ?? undefined) },
+                    h(FolderUpGlyph), t("picker.upOneLevel"))
+                : null,
+              picker.dirs.map((d) =>
                 h("button", {
-                  className: "qbot-btn qbot-btnPrimary", type: "button",
-                  // 「此电脑」虚拟层本身不可选定：未点选某个盘符时禁用「选定此文件夹」。
-                  disabled: picker.loading || !picker.path
-                    || (picker.path === COMPUTER_PATH && !picker.selected),
-                  onClick: pickDirectory,
-                }, t("picker.chooseFolder"))))));
+                  key: d.path, type: "button",
+                  className: `qbot-dirRow${picker.selected === d.path ? " is-selected" : ""}`,
+                  title: t("picker.rowHint"),
+                  onClick: () => setPicker((prev) => (prev ? { ...prev, selected: d.path } : prev)),
+                  onDoubleClick: () => void browseTo(d.path),
+                },
+                  h(FolderGlyph), d.name)),
+              !picker.loading && picker.dirs.length === 0
+                ? h("div", { className: "qbot-modalState" }, t("picker.emptyDirs"))
+                : null,
+            ]));
+
+  return h("div", {
+    className: "qbot-modalOverlay",
+    // 点遮罩空白处关闭（点在弹窗本体上不算）
+    onClick: (ev: any) => {
+      if (ev.target === ev.currentTarget) onClose();
+    },
+  },
+    h("div", { className: "qbot-modal", role: "dialog", "aria-modal": "true", "aria-label": t("picker.title") },
+      h("div", { className: "qbot-modalHead" },
+      h("div", null,
+        h("strong", null, t("picker.title")),
+        h("p", null, t("picker.subtitle"))),
+      h("button", { className: "qbot-modalClose", type: "button", "aria-label": t("common.close"), onClick: onClose }, "×")),
+    h("div", { className: "qbot-modalPath qbot-mono" },
+      picker.loading
+        ? t("common.loading")
+        : (picker.selected
+            || (picker.path === COMPUTER_PATH ? t("picker.computer") : picker.path)
+            || "—")),
+    list,
+    h("div", { className: "qbot-modalFoot" },
+      h("span", { className: "qbot-hint" }, t("picker.footerHint")),
+      h("div", { className: "qbot-viewActions" },
+        h("button", { className: "qbot-btn", type: "button", onClick: onClose }, t("common.cancel")),
+        h("button", {
+          className: "qbot-btn qbot-btnPrimary", type: "button",
+          // 「此电脑」虚拟层本身不可选定：未点选某个盘符时禁用「选定此文件夹」。
+          disabled: picker.loading || !picker.path
+            || (picker.path === COMPUTER_PATH && !picker.selected),
+          onClick: pickDirectory,
+        }, t("picker.confirm"))))));
 }

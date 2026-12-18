@@ -11,6 +11,7 @@
  */
 import { join } from "node:path";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
+import { normalizeConfigMap } from "../infra/store-helpers.js";
 
 const JOIN_APPROVAL_PATH = () => join(pluginDataDir(), "join-approval.json");
 
@@ -87,9 +88,7 @@ export class JoinApprovalStore {
     if (this.#file) return this.#file;
     const raw = await readStoreJson<unknown>(JOIN_APPROVAL_PATH());
     const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    const configsRaw = src.configs && typeof src.configs === "object" ? src.configs as Record<string, unknown> : {};
-    const configs: Record<string, JoinApprovalConfig> = {};
-    for (const [key, value] of Object.entries(configsRaw)) configs[key] = normalizeConfig(value);
+    const configs = normalizeConfigMap(src.configs, normalizeConfig);
     const seenRaw = src.seen && typeof src.seen === "object" ? src.seen as Record<string, unknown> : {};
     const seen: Record<string, string[]> = {};
     for (const [key, value] of Object.entries(seenRaw)) {

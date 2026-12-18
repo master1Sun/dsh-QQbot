@@ -428,7 +428,11 @@ export class ScheduleStore {
       this.#entries.push(entry);
     }
     await this.save();
-    return { ok: true, entry };
+    // 必须返回 store 里那个**对象引用**，不能返回局部 entry 副本：
+    // 编辑分支把字段 assign 进了 existing，落盘写的也是 existing；调用方
+    // （AI 脚本生成器）拿到副本后就地改 command / genStatus，save() 写回的仍是
+    // 原来的 pending 对象 —— 脚本生成完成、任务却永远停在「生成中」。
+    return { ok: true, entry: existing ?? entry };
   }
 
   /**

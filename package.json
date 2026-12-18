@@ -1,6 +1,6 @@
 {
   "name": "@sunjuntao/dsh-qqbot",
-  "version": "3.0.5",
+  "version": "3.1.0",
   "description": "Connect the official QQ bot to a local DeepSeek Harness.",
   "type": "module",
   "main": "./lib/index.js",
@@ -15,6 +15,7 @@
   },
   "files": [
     "lib",
+    "types",
     "cordis.patch.yml"
   ],
   "keywords": [
@@ -64,6 +65,7 @@
     "build:cli": "node scripts/build/build-cli.mjs",
     "build:types": "tsc --emitDeclarationOnly --declaration --rootDir src --outDir types --skipLibCheck",
     "typecheck": "tsc --noEmit",
+    "audit:design": "node scripts/dev/audit-design.mjs",
     "sync": "node scripts/deploy/sync-to-profile.mjs",
     "deploy": "npm run build && npm run sync",
     "prepublishOnly": "npm run build && npm run build:cli && npm run build:types"

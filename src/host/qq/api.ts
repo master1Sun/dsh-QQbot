@@ -391,6 +391,63 @@ export class QqApiClient {
   }
 
   /**
+   * 发送一帧单聊流式消息（POST /v2/users/{openid}/stream_messages，官方 2026-07 公开）。
+   *
+   * 平台约束（官方文档 + 实测，调用方必须照做，否则会被平台拒绝）：
+   *  - **仅单聊**有该接口，群聊没有对应能力；
+   *  - input_mode=replace：每帧 content_raw 是「当前全量正文」，且必须以已经下发的内容为
+   *    前缀——变短 / 改字 / 重排都会报 40007「已经提交的消息内容不可修改」；
+   *  - index 从 0 严格递增（不递增报 40006）；
+   *  - 首帧不传 stream_msg_id，后续帧必须回首帧响应里的 id（否则被判重复消息 40054005）；
+   *  - 同一条流式消息的所有帧共用一个 msg_seq；
+   *  - input_state：1=生成中，10=生成结束（结束帧把待下发后缀补齐）。
+   * 单帧体积与普通消息同受限（超 4000 字符会被拒/截断），切分由调用方负责。
+   *
+   * 返回平台消息 id：首帧返回的就是后续帧要带的 stream_msg_id，也用于「🗑️ 表情撤回」。
+   */
+  async sendStreamMessage(
+    target: ReplyTarget,
+    frame: {
+      /** 截至本帧的完整正文（replace 语义，不是增量）。 */
+      content: string;
+      state: "generating" | "done";
+      /** 同一条流式消息内固定的被动回复序号。 */
+      seq: number;
+      /** 分片序号，从 0 递增。 */
+      index: number;
+      /** 被动回复凭证（入站消息 id）；缺省时按主动消息走。 */
+      msgId?: string;
+      /** 首帧响应返回的流式消息 id，后续帧必带。 */
+      streamMsgId?: string;
+      /** 内容类型：markdown（默认）或 text。 */
+      contentType?: "markdown" | "text";
+    },
+  ): Promise<string | undefined> {
+    if (target.scope !== "c2c" || !target.openid) throw new Error("流式消息仅支持单聊（c2c）目标");
+    const text = frame.content;
+    if (!text) throw new Error("流式消息内容为空，未发送");
+    const body: Record<string, unknown> = {
+      input_mode: "replace",
+      input_state: frame.state === "done" ? 10 : 1,
+      content_type: frame.contentType ?? "markdown",
+      content_raw: text,
+      msg_seq: frame.seq,
+      index: frame.index,
+    };
+    if (frame.msgId) body.msg_id = frame.msgId;
+    if (frame.streamMsgId) body.stream_msg_id = frame.streamMsgId;
+    const path = `/v2/users/${encodeURIComponent(target.openid)}/stream_messages`;
+    const res = await this.#request("POST", path, body);
+    const id = typeof res.id === "string" && res.id ? res.id : undefined;
+    // 诊断日志：帧序号 / 状态 / 字数，与客户端「气泡原地变长」的表现精确对应。
+    this.#options.logger.info(
+      `[dsh-qqbot] QQ API 流式 state=${String(body.input_state)} index=${frame.index}`
+      + ` msg_seq=${frame.seq} 字数=${text.length} 流式id=${frame.streamMsgId ?? "-"} 返回id=${id ?? "-"}`,
+    );
+    return id;
+  }
+
+  /**
    * 回调确认（INTERACTION_CREATE 必答）：平台要求收到按钮点击后在数秒内回 ACK，
    * 否则客户端按钮转圈超时。code=0 表示成功；data.prompt 作为按钮反馈文案展示。
    */

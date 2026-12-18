@@ -13,15 +13,14 @@ import { Field, StateLabel, TextInput, errText, formatRemaining, val } from "./u
 
 export function AddBotView(props: {
   rpcCall: RpcCall;
-  /** 顶部提示条（notice 由父组件持有，跨视图延续显示）。 */
-  notice: string;
+  /** 写入页面级提示（吸顶 toast 由设置页统一渲染）。 */
   setNotice: (text: string) => void;
   /** 接入成功（扫码确认或手动保存）：父组件刷新并跳转详情。 */
   onBotReady: (appId: string) => Promise<void> | void;
   /** 返回列表。 */
   onBack: () => void;
 }) {
-  const { rpcCall, notice, setNotice, onBotReady, onBack } = props;
+  const { rpcCall, setNotice, onBotReady, onBack } = props;
   const [addTab, setAddTab] = React.useState<"qr" | "manual">("qr");
   const [qr, setQr] = React.useState<QrSnapshot | null>(null);
   const [manual, setManual] = React.useState({ appId: "", appSecret: "" });
@@ -124,45 +123,67 @@ export function AddBotView(props: {
       : qrPending ? "warning"
         : "neutral";
 
+  // 连接示意：这页讲的不是「登录 QQ」，而是「把 QQ 机器人和本机 DeepSeek 接起来」——
+  // 左边 DeepSeek（本机运行时，已就绪），右边 QQ 机器人（等扫码授权），中间那条虚线就是扫码。
+  const qrLinked = qr?.status === "success";
+  const connectFlow = h("div", { className: "qbot-connectFlow" },
+    h("div", { className: "qbot-connectEnd" },
+      h("span", { className: "qbot-connectHead" },
+        h("span", { className: "qbot-connectDot", "data-tone": "success", "aria-hidden": "true" }),
+        h("strong", { className: "qbot-connectName" }, t("qr.flowDs"))),
+      h("span", { className: "qbot-connectSub" }, t("qr.flowDsSub"))),
+    h("div", { className: "qbot-connectBridge" },
+      h("span", { className: "qbot-connectLine", "aria-hidden": "true" }),
+      h("span", { className: "qbot-connectBadge", "data-tone": qrLinked ? "success" : "idle" },
+        qrLinked ? t("qr.flowLinked") : t("qr.flowPending")),
+      h("span", { className: "qbot-connectLine", "aria-hidden": "true" })),
+    h("div", { className: "qbot-connectEnd is-end" },
+      h("span", { className: "qbot-connectHead" },
+        h("strong", { className: "qbot-connectName" }, t("qr.flowBot")),
+        h("span", { className: "qbot-connectDot", "data-tone": qrLinked ? "success" : "idle", "aria-hidden": "true" })),
+      h("span", { className: "qbot-connectSub" }, qrLinked ? t("qr.flowBotDone") : t("qr.flowBotWait"))));
+
   const qrPane = h("section", { className: "qbot-surfaceCard" },
-    h("div", { className: "qbot-surfaceBody qbot-qrLayout" },
-      h("div", { className: "qbot-qrColumn" },
-        h("div", { className: "qbot-qrFrame" },
-          qr?.qrCodeDataUrl
-            ? h("img", { src: qr.qrCodeDataUrl, alt: t("qr.alt") })
-            : h("div", { className: "qbot-qrPlaceholder" },
-                h("span", { className: "qbot-qrPlaceholderIcon", "aria-hidden": "true" }, h(QqLogoGlyph)),
-                h("strong", null, qrRefreshing ? t("qr.refreshingNow") : t("qr.noQrYet")),
-                h("span", { className: "qbot-qrPlaceholderHint" },
-                  qrRefreshing ? t("qr.soonNewQr") : t("qr.clickGenerate")))),
-        h("div", { className: "qbot-countdown" },
-          h("div", { className: "qbot-countdownTop" },
-            h("span", null, t("qr.validFor")),
-            h("strong", null, qrPending && qr?.qrCodeDataUrl ? formatRemaining(qrRemaining) : "--:--")),
-          h("div", { className: "qbot-progress", style: { "--qbot-progress": `${qrProgress}%` } as any }, h("span"))),
-        h("div", { className: "qbot-qrActions" },
-          h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: startQr },
-            qrPending ? t("qr.regenerate") : t("qr.generate")),
-          qrPending
-            ? h("button", { className: "qbot-btn", type: "button", onClick: cancelQr }, t("qr.cancelScan"))
-            : null)),
-      h("div", { className: "qbot-qrCopy" },
-        StateLabel({ tone: qrStatusTone, text: qrStatusText }),
-        h("h3", null, t("qr.title")),
-        h("p", { className: "qbot-qrLead" },
-          t("qr.intro")),
-        guideBlock(t("qr.steps"), [
-          { title: t("qr.generate"), desc: t("qr.step1") },
-          { title: t("qr.stepTitleScan"), desc: t("qr.step2") },
-          { title: t("qr.stepTitleConfirm"), desc: t("qr.step3") },
-          { title: t("qr.stepTitleRedirect"), desc: t("qr.step4") },
-        ]),
-        qr?.status === "failure" ? h("p", { className: "qbot-qrError" }, qr.error ?? t("qr.failed")) : null,
-        noteList([
-          t("qr.note1"),
-          t("qr.note2"),
-          t("qr.note3"),
-        ]))));
+    h("div", { className: "qbot-surfaceBody" },
+      connectFlow,
+      h("div", { className: "qbot-qrLayout" },
+        h("div", { className: "qbot-qrColumn" },
+          h("div", { className: "qbot-qrFrame" },
+            qr?.qrCodeDataUrl
+              ? h("img", { src: qr.qrCodeDataUrl, alt: t("qr.alt") })
+              : h("div", { className: "qbot-qrPlaceholder" },
+                  h("span", { className: "qbot-qrPlaceholderIcon", "aria-hidden": "true" }, h(QqLogoGlyph)),
+                  h("strong", null, qrRefreshing ? t("qr.refreshingNow") : t("qr.noQrYet")),
+                  h("span", { className: "qbot-qrPlaceholderHint" },
+                    qrRefreshing ? t("qr.soonNewQr") : t("qr.clickGenerate")))),
+          h("div", { className: "qbot-countdown" },
+            h("div", { className: "qbot-countdownTop" },
+              h("span", null, t("qr.validFor")),
+              h("strong", null, qrPending && qr?.qrCodeDataUrl ? formatRemaining(qrRemaining) : "--:--")),
+            h("div", { className: "qbot-progress", style: { "--qbot-progress": `${qrProgress}%` } as any }, h("span"))),
+          h("div", { className: "qbot-qrActions" },
+            h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: startQr },
+              qrPending ? t("qr.regenerate") : t("qr.generate")),
+            qrPending
+              ? h("button", { className: "qbot-btn", type: "button", onClick: cancelQr }, t("qr.cancelScan"))
+              : null)),
+        h("div", { className: "qbot-qrCopy" },
+          StateLabel({ tone: qrStatusTone, text: qrStatusText }),
+          h("h3", null, t("qr.title")),
+          h("p", { className: "qbot-qrLead" },
+            t("qr.intro")),
+          guideBlock(t("qr.steps"), [
+            { title: t("qr.generate"), desc: t("qr.step1") },
+            { title: t("qr.stepTitleScan"), desc: t("qr.step2") },
+            { title: t("qr.stepTitleConfirm"), desc: t("qr.step3") },
+            { title: t("qr.stepTitleRedirect"), desc: t("qr.step4") },
+          ]),
+          qr?.status === "failure" ? h("p", { className: "qbot-qrError" }, qr.error ?? t("qr.failed")) : null,
+          noteList([
+            t("qr.note1"),
+            t("qr.note2"),
+            t("qr.note3"),
+          ])))));
 
   const manualPane = h("section", { className: "qbot-surfaceCard" },
     h("div", { className: "qbot-surfaceBody qbot-manualPanel" },
@@ -200,7 +221,7 @@ export function AddBotView(props: {
       ])));
 
   const addView = h("div", { className: "qbot-channelPage qbot-addView" },
-    notice ? h("div", { className: "qbot-infoNotice" }, notice) : null,
+    // 提示统一由设置页顶部的吸顶 toast 展示（父组件持有 notice），这里不再并排渲染第二条。
     h("div", { className: "qbot-addNav" },
       h("button", { className: "qbot-btn", type: "button", onClick: onBack }, t("add.backToList"))),
     h("header", { className: "qbot-addHead" },

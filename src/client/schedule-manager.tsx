@@ -179,6 +179,18 @@ function section(title: string, desc: string, children: any) {  return h(
   );
 }
 
+/** 「高级选项」折叠块：同一分区里的低频字段收进来，主流程只留必填项。 */
+function advancedBlock(rows: any[], hint?: string) {
+  const list = rows.filter(Boolean);
+  if (!list.length) return null;
+  return h(
+    "details",
+    { className: "qbot-schedAdvanced" },
+    h("summary", null, hint || t("sched.form.advanced")),
+    h("div", { className: "qbot-schedAdvancedBody" }, ...list),
+  );
+}
+
 function blankEntry(detailAppId: string) {
   return {
     id: "",
@@ -219,10 +231,13 @@ export function ScheduleManager(props: {
   forceScope?: "current" | "all";
   /** 弹窗场景提供关闭回调；嵌入场景不传则不渲染关闭按钮。 */
   onClose?: () => void;
+  /** 右栏面板形态（没有定高父级）：内容交给外层 .qbot-mainBody 当唯一滚动容器，
+   *  内层不再各自建滚动区 —— 否则滚轮会被内层的 overscroll-behavior: contain 吃掉。 */
+  paneMode?: boolean;
   /** 平台提示回调（文件工作台 ctx.toast 等）；传入后用平台 toast 承载所有提示，不再渲染内嵌提示条。 */
   toast?: (level: "ok" | "info" | "error", msg: string) => void;
 }) {
-  const { rpcCall, detailAppId, forceScope, onClose, toast } = props;
+  const { rpcCall, detailAppId, forceScope, onClose, toast, paneMode } = props;
   // 订阅宿主语言切换：本组件也会挂在右侧面板（不在设置页重渲染链路内），需自行刷新文案。
   useLocale();
 
@@ -296,6 +311,19 @@ export function ScheduleManager(props: {
     return () => clearTimeout(timer);
   }, [schedNotice]);
 
+  /**
+   * 脚本生成是后台异步的（保存后 genStatus=pending）：列表里只要还有任务在生成，
+   * 就每 3 秒拉一次，进度条能一直动，生成完/失败后自动停。
+   */
+  const hasPendingGen = (scheduleModal.items ?? []).some((it: any) => String(it.genStatus ?? "") === "pending");
+  React.useEffect(() => {
+    if (!hasPendingGen) return undefined;
+    const timer = setInterval(() => {
+      void loadSchedules(scheduleModal.botScope ?? "current");
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [hasPendingGen, scheduleModal.botScope]);
+
   // 表单级错误（editError）与列表级错误（error）接入平台 toast：有 toast 时优先走平台，
   // 无 toast（设置页等）回退内嵌提示条（下方分别渲染）。避免错误既不在 toast 也不在界面显示。
   React.useEffect(() => {
@@ -312,14 +340,8 @@ export function ScheduleManager(props: {
     void loadSchedules(s);
   }, [forceScope, detailAppId]);
 
-  const switchScheduleScope = (botScope: "current" | "all") => {
-    setScheduleModal((prev) =>
-      prev && prev.botScope !== botScope
-        ? { ...prev, botScope, loading: true, editing: null, editError: "" }
-        : prev,
-    );
-    void loadSchedules(botScope);
-  };
+  // 作用域由调用方固定（forceScope：设置页=当前机器人、工作台=全部），
+  // 列表头不再提供「当前/全部」切换，故无需 switchScheduleScope。
 
   // cron 表达式变化时实时预览下次运行时间。
   React.useEffect(() => {
@@ -393,6 +415,11 @@ export function ScheduleManager(props: {
     setScheduleModal((prev) =>
       prev ? { ...prev, editing: blankEntry(detailAppId ?? ""), editError: "", saving: false } : prev,
     );
+  };
+
+  /** 退出编辑/新增，回到任务列表（右上返回按钮与底部取消共用）。 */
+  const closeScheduleEdit = () => {
+    setScheduleModal((prev) => (prev ? { ...prev, editing: null, editError: "", saving: false } : prev));
   };
 
   const setEditField = (key: string, value: unknown) => {
@@ -712,6 +739,10 @@ export function ScheduleManager(props: {
     );
   };
 
+  /** 时区行：紧跟着时间字段出现——它决定「几点算几点」，不该藏在高级里。 */
+  const tzRow = (e: Record<string, any>) =>
+    editRow(t("sched.form.timezone"), t("sched.form.tzDailyHint"), tzSelect(String(e.tz || DEFAULT_TZ)));
+
   /** 按定时类型渲染对应的时间字段。 */
   const timeField = (e: Record<string, any>) => {
     if (e.type === "daily") {
@@ -729,7 +760,8 @@ export function ScheduleManager(props: {
             "aria-label": t("sched.form.dailyTime"),
           }),
         ),
-        editRow(t("sched.form.timezone"), t("sched.form.tzDailyHint"), tzSelect(String(e.tz || DEFAULT_TZ))),
+        // 时区紧跟着时间出现：它才是「几点算几点」的依据，别藏在高级里
+        tzRow(e),
       );
     }
     if (e.type === "interval") {
@@ -788,7 +820,7 @@ export function ScheduleManager(props: {
             "aria-label": t("sched.form.cron"),
           }),
         ),
-        editRow(t("sched.form.timezone"), t("sched.form.tzCronHint"), tzSelect(String(e.tz || DEFAULT_TZ))),
+        tzRow(e),
       );
     }
     return h(
@@ -805,9 +837,10 @@ export function ScheduleManager(props: {
           "aria-label": t("sched.form.atTime"),
         }),
       ),
-      editRow(t("sched.form.timezone"), t("sched.form.tzAtHint"), tzSelect(String(e.tz || DEFAULT_TZ))),
+      tzRow(e),
     );
   };
+
 
   /** 任务契约（ai / tool 通用）：目标 + 通知条件 + 发送前自校验。 */
   const contractFields = (e: Record<string, any>) => [
@@ -901,7 +934,9 @@ export function ScheduleManager(props: {
                 }),
               ),
               e.id && String(e.genStatus ?? "") === "pending"
-                ? h("div", { className: "qbot-schedGen is-pending" }, t("sched.scriptGeneratingHint"))
+                ? h("div", { className: "qbot-schedGen is-pending" },
+                    h("div", { className: "qbot-schedGenBar", role: "progressbar", "aria-label": t("sched.scriptGeneratingHint") }, h("span")),
+                    h("span", null, t("sched.scriptGeneratingHint")))
                 : null,
               e.id && String(e.genStatus ?? "") === "done"
                 ? h("div", { className: "qbot-schedGen is-done" }, fmt("notice.scriptGenerated", String(e.command ?? "")))
@@ -929,95 +964,98 @@ export function ScheduleManager(props: {
                     "div",
                     { className: "qbot-schedPresets" },
                     h("span", { className: "qbot-schedPresetLabel" }, t("sched.form.templates")),
-                    cmdTemplates().map((t) =>
-                      h("button", { key: t.label, type: "button", className: "qbot-miniBtn", onClick: () => setEditField("command", t.cmd) }, t.label),
+                    cmdTemplates().map((tpl) =>
+                      h("button", { key: tpl.label, type: "button", className: "qbot-miniBtn", onClick: () => setEditField("command", tpl.cmd) }, tpl.label),
                     ),
                   ),
                 ),
               ),
-              editRow(
-                t("sched.form.cwd"),
-                t("sched.form.cwdHint"),
-                TextInput({
-                  className: "qbot-input qbot-mono",
-                  value: String(e.cwd ?? ""),
-                  placeholder: t("sched.form.cwdPlaceholder"),
-                  onChange: (ev: any) => setEditField("cwd", ev.target.value),
-                  "aria-label": t("sched.form.cwdShort"),
-                }),
-              ),
-              editRow(
-                t("sched.form.timeout"),
-                t("sched.form.timeoutHint"),
-                TextInput({
-                  className: "qbot-input",
-                  type: "number",
-                  min: 1,
-                  max: 600,
-                  value: String(e.timeoutSec ?? 120),
-                  placeholder: "120",
-                  onChange: (ev: any) => setEditField("timeoutSec", ev.target.value),
-                  "aria-label": t("sched.form.timeout"),
-                }),
-              ),
-              editRow(
-                t("sched.form.env"),
-                t("sched.form.envHint"),
-                TextArea({
-                  rows: 2,
-                  className: "qbot-textarea qbot-mono",
-                  value: String(e.envText ?? ""),
-                  placeholder: "API_KEY=xxxx\nREPORT_DIR=D:/reports",
-                  onChange: (ev: any) => setEditField("envText", ev.target.value),
-                  "aria-label": t("sched.form.envShort"),
-                }),
-              ),
             ],
-        editRow(
-          t("sched.form.resultMode"),
-          t("sched.form.resultModeHint"),
-          h(
-            "select",
-            {
-              className: "qbot-settingSelect",
-              value: e.resultMode === "ai" ? "ai" : "raw",
-              onChange: (ev: any) => setEditField("resultMode", ev.target.value),
-              "aria-label": t("sched.form.resultMode"),
-            },
-            h("option", { value: "raw" }, t("sched.form.resultRaw")),
-            h("option", { value: "ai" }, t("sched.form.resultAi")),
+        // 命令模式下的细项（目录 / 超时 / 环境变量 / 结果处理 / 门控 / 任务契约）全部收进「高级选项」
+        advancedBlock([
+          editRow(
+            t("sched.form.cwd"),
+            t("sched.form.cwdHint"),
+            TextInput({
+              className: "qbot-input qbot-mono",
+              value: String(e.cwd ?? ""),
+              placeholder: t("sched.form.cwdPlaceholder"),
+              onChange: (ev: any) => setEditField("cwd", ev.target.value),
+              "aria-label": t("sched.form.cwdShort"),
+            }),
           ),
-        ),
-        e.resultMode === "ai"
-          ? editRow(
-              t("sched.form.dataInstruction"),
-              t("sched.form.dataInstructionHint"),
-              TextArea({
-                rows: 3,
-                value: String(e.parsePrompt ?? ""),
-                placeholder: t("sched.form.dataInstructionPlaceholder"),
-                onChange: (ev: any) => setEditField("parsePrompt", ev.target.value),
-                "aria-label": t("sched.form.dataInstructionShort"),
-              }),
-            )
-          : null,
-        editRow(
-          t("sched.form.gate"),
-          t("sched.form.gateHint"),
-          h(
-            "select",
-            {
-              className: "qbot-settingSelect",
-              value: e.gate === "nonempty" ? "nonempty" : e.gate === "changed" ? "changed" : "always",
-              onChange: (ev: any) => setEditField("gate", ev.target.value),
-              "aria-label": t("sched.form.gate"),
-            },
-            h("option", { value: "always" }, t("sched.form.gateAlways")),
-            h("option", { value: "nonempty" }, t("sched.form.gateNonempty")),
-            h("option", { value: "changed" }, t("sched.form.gateChanged")),
+          editRow(
+            t("sched.form.timeout"),
+            t("sched.form.timeoutHint"),
+            TextInput({
+              className: "qbot-input",
+              type: "number",
+              min: 1,
+              max: 600,
+              value: String(e.timeoutSec ?? 120),
+              placeholder: "120",
+              onChange: (ev: any) => setEditField("timeoutSec", ev.target.value),
+              "aria-label": t("sched.form.timeout"),
+            }),
           ),
-        ),
-        ...contractFields(e),
+          editRow(
+            t("sched.form.env"),
+            t("sched.form.envHint"),
+            TextArea({
+              rows: 2,
+              className: "qbot-textarea qbot-mono",
+              value: String(e.envText ?? ""),
+              placeholder: "API_KEY=xxxx\nREPORT_DIR=D:/reports",
+              onChange: (ev: any) => setEditField("envText", ev.target.value),
+              "aria-label": t("sched.form.envShort"),
+            }),
+          ),
+          editRow(
+            t("sched.form.resultMode"),
+            t("sched.form.resultModeHint"),
+            h(
+              "select",
+              {
+                className: "qbot-settingSelect",
+                value: e.resultMode === "ai" ? "ai" : "raw",
+                onChange: (ev: any) => setEditField("resultMode", ev.target.value),
+                "aria-label": t("sched.form.resultMode"),
+              },
+              h("option", { value: "raw" }, t("sched.form.resultRaw")),
+              h("option", { value: "ai" }, t("sched.form.resultAi")),
+            ),
+          ),
+          e.resultMode === "ai"
+            ? editRow(
+                t("sched.form.dataInstruction"),
+                t("sched.form.dataInstructionHint"),
+                TextArea({
+                  rows: 3,
+                  value: String(e.parsePrompt ?? ""),
+                  placeholder: t("sched.form.dataInstructionPlaceholder"),
+                  onChange: (ev: any) => setEditField("parsePrompt", ev.target.value),
+                  "aria-label": t("sched.form.dataInstructionShort"),
+                }),
+              )
+            : null,
+          editRow(
+            t("sched.form.gate"),
+            t("sched.form.gateHint"),
+            h(
+              "select",
+              {
+                className: "qbot-settingSelect",
+                value: e.gate === "nonempty" ? "nonempty" : e.gate === "changed" ? "changed" : "always",
+                onChange: (ev: any) => setEditField("gate", ev.target.value),
+                "aria-label": t("sched.form.gate"),
+              },
+              h("option", { value: "always" }, t("sched.form.gateAlways")),
+              h("option", { value: "nonempty" }, t("sched.form.gateNonempty")),
+              h("option", { value: "changed" }, t("sched.form.gateChanged")),
+            ),
+          ),
+          ...contractFields(e),
+        ], t("sched.form.advancedMore")),
       );
     }
     const contentRow = editRow(
@@ -1058,7 +1096,7 @@ export function ScheduleManager(props: {
       );
       return h("div", { className: "qbot-schedFieldCol" }, contentRow, atEveryoneRow);
     }
-    return h("div", { className: "qbot-schedFieldCol" }, contentRow, ...contractFields(e));
+    return h("div", { className: "qbot-schedFieldCol" }, contentRow, advancedBlock(contractFields(e), t("sched.form.advancedMore")));
   };
 
   // ── 「查看」详情：把执行链路渲染成纵向流程图 ─────────────────────────────
@@ -1156,12 +1194,48 @@ export function ScheduleManager(props: {
   // 才能解析，内嵌视图（文件工作台 el）下父级高度由 flex 撑出、非显式定高，百分比经常解析失败
   // 导致本根塌成内容高度、整条链失限、editForm 的 overflow-y:auto 永不触发、底部被裁且无滚动条。
   // flex:1 1 auto 不依赖百分比解析，只要 el 有确定高度就一定生效；弹窗里父级 .qbot-modal 是 flex 列，等价。
-  const ROOT: CSSProperties = { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, boxSizing: "border-box" };
+  // 右栏面板形态反过来：不要 flex 增长（否则会被外层的定高滚动容器压扁、内部的滚动区抢滚轮），
+  // 按内容自然高度铺开，由外层 .qbot-mainBody 统一滚动。
+  const ROOT: CSSProperties = paneMode
+    ? { display: "flex", flexDirection: "column", minHeight: 0, boxSizing: "border-box" }
+    : { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, boxSizing: "border-box" };
+  // 「新建任务」不再单占一行（原来那行只有右上角一个按钮，白白吃掉 50 多像素），
+  // 改成挂在第一组标题右侧；空列表时落在空状态里，两种情况都只出现一次。
+  const addTaskBtn = h(
+    "button",
+    {
+      type: "button",
+      className: "qbot-btn qbot-btnPrimary qbot-schedAdd",
+      onClick: openScheduleCreate,
+      "aria-label": t("sched.newTask"),
+    },
+    t("sched.addNew"),
+  );
+  const firstScope = (["group", "c2c"] as const).find((scope) =>
+    scheduleModal.items.some((item: any) => item.scope === scope),
+  );
+  // 高级选项：时区（interval 用不上）、星期过滤——折叠起来，主表单只留三件事。
+  const advancedRows: any[] = [];
+  if (ed) {
+    if (ed.type === "daily" || ed.type === "interval") {
+      advancedRows.push(editRow(t("sched.form.weekdayFilter"), t("sched.form.weekdayHint"), weekdayPicker(ed.weekdays)));
+    }
+  }
   return h(
     "div",
-    { className: "qbot-schedRoot", style: ROOT },
+    {
+      className: `qbot-schedRoot${paneMode ? " is-pane" : ""}`,
+      style: ROOT,
+    },
     ed
         ? [
+            // 顶部返回条：编辑/新增表单很长，先从上面留一个「返回」口，不必滚到底找取消。
+            h(
+              "div",
+              { key: "head", className: "qbot-editHead" },
+              h("button", { className: "qbot-btn", type: "button", onClick: closeScheduleEdit }, t("sched.back")),
+              h("strong", null, ed.id ? t("sched.editTitle") : t("sched.newTask")),
+            ),
             h(
               "div",
               { key: "body", className: "qbot-modalBody" },
@@ -1260,13 +1334,8 @@ export function ScheduleManager(props: {
                           cronPreview.text,
                         )
                       : null,
-                    ed.type === "daily" || ed.type === "interval"
-                      ? editRow(
-                          t("sched.form.weekdayFilter"),
-                          t("sched.form.weekdayHint"),
-                          weekdayPicker(ed.weekdays),
-                        )
-                      : null,
+                    // 时区 / 星期是「第二步」的细节，就折在第二步里，别甩到表单末尾去
+                    advancedBlock(advancedRows),
                   ),
                 ),
                 section(
@@ -1315,7 +1384,7 @@ export function ScheduleManager(props: {
                     className: "qbot-btn",
                     type: "button",
                     disabled: scheduleModal.saving,
-                    onClick: () => setScheduleModal((prev) => (prev ? { ...prev, editing: null, editError: "" } : prev)),
+                    onClick: closeScheduleEdit,
                   },
                   t("common.cancel"),
                 ),
@@ -1345,42 +1414,7 @@ export function ScheduleManager(props: {
                     schedNotice.text,
                   )
                 : null,
-              h(
-                "div",
-                { key: "tabs", className: "qbot-schedTabs", role: "tablist" },
-                forceScope
-                  ? null
-                  : [
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "tab",
-                          "aria-selected": scheduleModal.botScope === "current",
-                          className: `qbot-schedTab${scheduleModal.botScope === "current" ? " is-active" : ""}`,
-                          onClick: () => switchScheduleScope("current"),
-                        },
-                        t("sched.scopeCurrentBot"),
-                      ),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "tab",
-                          "aria-selected": scheduleModal.botScope === "all",
-                          className: `qbot-schedTab${scheduleModal.botScope === "all" ? " is-active" : ""}`,
-                          onClick: () => switchScheduleScope("all"),
-                        },
-                        t("sched.scopeAllBots"),
-                      ),
-                    ],
-                h(
-                  "button",
-                  { type: "button", className: "qbot-btn qbot-btnPrimary qbot-schedAdd", onClick: openScheduleCreate, "aria-label": t("sched.newTask") },
-                  t("sched.addNew"),
-                ),
-              ),
-              // 吸顶：tabs 与 notice 固定在面板头部，仅此内层滚动。
+              // 吸顶：列表顶端固定「新建任务」与 notice，仅内层列表滚动。
               h(
                 "div",
                 { key: "scroll", className: "qbot-modalListScroll" },
@@ -1401,7 +1435,8 @@ export function ScheduleManager(props: {
                     : h(
                         "div",
                         { key: "empty", className: "qbot-modalState" },
-                        t("sched.emptyTasks"),
+                        h("span", null, t("sched.emptyTasks")),
+                        addTaskBtn,
                       )
                   : ([{ scope: "group", title: t("sched.groupTasks") }, { scope: "c2c", title: t("sched.dmTasks") }] as const).map((g) => {
                       const rows = scheduleModal.items.filter((e: any) => e.scope === g.scope);
@@ -1411,26 +1446,32 @@ export function ScheduleManager(props: {
                         "div",
                         { key: g.scope, className: `qbot-schedGroup${collapsed ? " is-collapsed" : ""}` },
                         h(
-                          "button",
-                          {
-                            type: "button",
-                            className: "qbot-schedGroupTitle",
-                            "data-scope": g.scope,
-                            "aria-expanded": !collapsed,
-                            title: collapsed ? t("sched.expandGroup") : t("sched.collapseGroup"),
-                            onClick: () =>
-                              setCollapsedGroups((prev) => ({ ...prev, [g.scope]: !collapsed })),
-                          },
-                          h("span", { className: "qbot-schedCaret", "aria-hidden": "true" }),
-                          g.title,
-                          h("span", { className: "qbot-schedCount" }, `${rows.length}`),
+                          "div",
+                          { className: "qbot-schedGroupHead" },
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              className: "qbot-schedGroupTitle",
+                              "data-scope": g.scope,
+                              "aria-expanded": !collapsed,
+                              title: collapsed ? t("sched.expandGroup") : t("sched.collapseGroup"),
+                              onClick: () =>
+                                setCollapsedGroups((prev) => ({ ...prev, [g.scope]: !collapsed })),
+                            },
+                            h("span", { className: "qbot-schedCaret", "aria-hidden": "true" }),
+                            g.title,
+                            h("span", { className: "qbot-schedCount" }, `${rows.length}`),
+                          ),
+                          // 新建入口只挂第一组，跟组标题同一行，不另占空白行。
+                          g.scope === firstScope ? addTaskBtn : null,
                         ),
                         collapsed
                           ? null
                           : rows.map((e: any) =>
                           h(
                             "div",
-                            { key: String(e.id), className: `qbot-schedRow${e.enabled === false ? " is-disabled" : ""}${e.lastError ? " is-failed" : ""}` },
+                            { key: String(e.id), className: `qbot-schedRow${e.enabled === false ? " is-disabled" : ""}${e.lastError && String(e.genStatus ?? "") !== "pending" ? " is-failed" : ""}` },
                             h(
                               "div",
                               { className: "qbot-schedMain" },
@@ -1439,34 +1480,10 @@ export function ScheduleManager(props: {
                                 { className: "qbot-schedTop" },
                                 e.enabled === false ? h("span", { className: "qbot-chip qbot-chipOff" }, t("sched.disabled")) : null,
                                 h("span", { className: "qbot-chip is-active" }, summarizeType(e)),
-                                e.mode === "ai" ? h("span", { className: "qbot-chip" }, t("sched.form.aiTaskShort")) : null,
-                                e.mode === "tool"
-                                  ? h(
-                                      "span",
-                                      { className: "qbot-chip" },
-                                      e.resultMode === "ai" ? t("sched.form.summaryCommandToAiProcess") : t("sched.form.summaryCommandToRaw"),
-                                    )
-                                  : null,
-                                e.mode === "tool" && e.gate && e.gate !== "always"
-                                  ? h(
-                                      "span",
-                                      { className: "qbot-chip" },
-                                      e.gate === "nonempty" ? t("sched.gateEmpty") : t("sched.gateUnchanged"),
-                                    )
-                                  : null,
-                                (e.mode === "ai" || e.mode === "tool") && e.notifyWhen
-                                  ? h("span", { className: "qbot-chip" }, t("sched.form.conditional"))
-                                  : null,
-                                (e.mode === "ai" || e.mode === "tool") && e.verify === true
-                                  ? h("span", { className: "qbot-chip" }, t("sched.form.selfCheck"))
-                                  : null,
                                 Array.isArray(e.weekdays) && e.weekdays.length
                                   ? h("span", { className: "qbot-chip" }, weekdayText(e.weekdays as number[]))
                                   : null,
-                                e.lastError ? h("span", { className: "qbot-chip qbot-chipError" }, t("common.runFailed")) : null,
-                                e.lastSkipAt ? h("span", { className: "qbot-chip qbot-chipInfo" }, t("sched.lastSkipped")) : null,
-                                e.genStatus === "pending" ? h("span", { className: "qbot-chip qbot-chipInfo" }, t("sched.scriptGenerating")) : null,
-                                e.genStatus === "error" ? h("span", { className: "qbot-chip qbot-chipError" }, t("sched.scriptFailed")) : null,
+                                e.lastError && String(e.genStatus ?? "") !== "pending" ? h("span", { className: "qbot-chip qbot-chipError" }, t("common.runFailed")) : null,
                               ),
                               h(
                                 "div",
@@ -1499,7 +1516,15 @@ export function ScheduleManager(props: {
                                       ? t("sched.scriptReadyHint")
                                       : fmt("sched.next", e.nextRunAt ? formatTime(e.nextRunAt) : t("sched.noNextRun")),
                                 ),
-                                e.lastError
+
+                                // 生成中：行外提示带（进度条 + 说明），和错误条共用一条视觉通道
+                                e.genStatus === "pending"
+                                  ? h("div", { className: "qbot-schedGenNotice" },
+                                      h("div", { className: "qbot-schedGenBar", role: "progressbar", "aria-label": t("sched.scriptReadyHint") }, h("span")),
+                                      h("span", null, t("sched.scriptGeneratingHint")))
+                                  : null,
+                                // 命令还没回填，别把「未配置命令」当失败甩出来
+                                e.lastError && String(e.genStatus ?? "") !== "pending"
                                   ? h(
                                       "div",
                                       {

@@ -27,7 +27,7 @@ export declare function TextArea(props: any): React.DetailedReactHTMLElement<Rea
  */
 export declare function SettingRow(props: {
     label: string;
-    desc: string;
+    desc?: string;
     control: any;
     rowKey?: string;
     wide?: boolean;

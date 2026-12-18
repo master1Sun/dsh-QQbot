@@ -8,3 +8,5 @@ scripts/tmp/
 # 工具生成的项目统计快照，非源码
 /.dsh-project-stats/
 releases/
+# 生成物：类型声明由 build:types 产出，不入仓
+types/

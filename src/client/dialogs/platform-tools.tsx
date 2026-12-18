@@ -18,7 +18,7 @@ import { DEFAULT_ESCALATION, escalateDuration, type EscalateMode } from "../../s
 import { useGroupInfos } from "../group-info.js";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
 import type { RpcCall } from "../types.js";
-import { errText, formatTime, val } from "../ui.js";
+import { SettingRow, errText, formatTime, val } from "../ui.js";
 import { AiChatPanel } from "./ai-chat-panel.js";
 
 /** 把已知平台错误码翻译成可操作的中文/英文提示，其余原样返回。 */
@@ -325,7 +325,6 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     return oneDurRange(raw, DEFAULT_DURATION);
   };
   const rangeMid = (r: DurRange): number => Math.round((r.min + r.max) / 2);
-  const durRangeLabel = (r: DurRange): string => `${r.min}–${r.max}`;
   const emptyModConfig = (): ModConfig => ({
     enabled: false, categories: [...MOD_CATS], rules: [],
     durations: DEFAULT_DURATION, whitelist: [],
@@ -345,6 +344,14 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   } | null>(null);
   const [modLogs, setModLogs] = React.useState<ModLog[]>([]);
   const [modLogsLoaded, setModLogsLoaded] = React.useState(false);
+  /** 处罚记录轮播：当前居中的卡片下标（可点两侧卡片 / 左右拖动 / 箭头切换）。 */
+  const [activeLog, setActiveLog] = React.useState(0);
+  /** 拖动过程中的横向位移（px），松手归零；配合 activeLog 做跟手切换。 */
+  const [dragDx, setDragDx] = React.useState(0);
+  const [dragging, setDragging] = React.useState(false);
+  const dragRef = React.useRef<{ x: number; dx: number } | null>(null);
+  /** 本次指针交互是否真的拖动过（拖动结束的 click 不应误触焦点切换）。 */
+  const movedRef = React.useRef(false);
   /** AI 审核面板内层 tab：审核配置 / 处罚记录 / 禁言成员。 */
   const [modInnerTab, setModInnerTab] = React.useState<NonNullable<PlatformFocus["modTab"]>>(focus?.modTab ?? "config");
   const loadModeration = () => void run("mod.get", async () => {
@@ -891,168 +898,185 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
           desc ? h("span", null, desc) : null)),
       h("div", { className: "qbot-ptModStepBody" }, ...content));
 
-  /** 叠加效果预览：按当前草稿、以「轻微」基础时长演示前 3 次违规各禁言多久。 */
+  /** 叠加效果预览：按当前草稿、以区间中点演示前 3 次违规各禁言多久。 */
   const modEscPreview = () => {
     const draft = modDraft();
     const base = rangeMid(draft.durations);
     return [1, 2, 3]
       .map((n) => fmt("pt.modEscPrevItem", String(n), fmtDuration(escalateDuration(base, draft, n))))
-      .join(" / ");
+      .join("  ·  ");
   };
 
-  /** 第 5 步：违规叠加惩罚开关 + 算法参数（仅开启时展开）。 */
-  const modEscalateStep = modStep("5", t("pt.modSecEscalate"), "",
-    h("label", { className: "qbot-ptModCheck" },
-      h("input", { type: "checkbox", className: "qbot-checkbox",
-        checked: modCfg.escalateEnabled, disabled: !canAdmin,
-        onChange: (e: any) => setModCfg((c) => ({ ...c, escalateEnabled: e.target.checked })) }),
-      h("span", null, t("pt.modEscEnableCheck"))),
-    modCfg.escalateEnabled
-      ? h("div", { className: "qbot-ptModEsc" },
-          h("div", { className: "qbot-ptGrid" },
-            h("label", { key: "mode", className: "qbot-ptField" },
-              h("span", null, t("pt.modEscMode")),
-              h("select", { className: "qbot-settingSelect", value: modCfg.escalateMode,
-                onChange: (e: any) => setModCfg((c) => ({ ...c, escalateMode: e.target.value as EscalateMode })),
-                "aria-label": t("pt.modEscMode") },
-                (["linear", "geometric", "custom"] as const).map((m) =>
-                  h("option", { key: m, value: m }, t(`pt.modEscMode.${m}`))))),
-            modCfg.escalateMode === "custom" ? null : h("label", { key: "factor", className: "qbot-ptField" },
-              h("span", null, t("pt.modEscFactor")),
-              h("input", { className: "qbot-settingInput", type: "number", min: 0.1, max: 10, step: 0.1,
-                value: modCfg.escalateFactor,
-                onChange: (e: any) => setModCfg((c) => ({ ...c, escalateFactor: e.target.value })),
-                "aria-label": t("pt.modEscFactor") })),
-            h("label", { key: "cap", className: "qbot-ptField" },
-              h("span", null, t("pt.modEscCap")),
-              h("input", { className: "qbot-settingInput", type: "number", min: 1, max: 43200,
-                value: modCfg.escalateCap,
-                onChange: (e: any) => setModCfg((c) => ({ ...c, escalateCap: e.target.value })),
-                "aria-label": t("pt.modEscCap") })),
-            h("label", { key: "window", className: "qbot-ptField" },
-              h("span", null, t("pt.modEscWindow")),
-              h("input", { className: "qbot-settingInput", type: "number", min: 1, max: 3650,
-                value: modCfg.strikeWindowDays,
-                onChange: (e: any) => setModCfg((c) => ({ ...c, strikeWindowDays: e.target.value })),
-                "aria-label": t("pt.modEscWindow") }))),
-          modCfg.escalateMode === "custom"
-            ? h("label", { className: "qbot-ptField qbot-ptFieldWide" },
-                h("span", null, t("pt.modEscSteps")),
-                h("textarea", { className: "qbot-ptTextarea", rows: 2, value: modStepsText,
-                  placeholder: t("pt.modEscStepsPlaceholder"),
-                  onChange: (e: any) => setModStepsText(e.target.value) }),
-                h("span", { className: "qbot-ptFieldHint" }, t("pt.modEscStepsHint")))
-            : null,
-          h("div", { className: "qbot-ptModEscPreview" },
-            h("span", null, fmt("pt.modEscPreview", fmtDuration(rangeMid(modCfg.durations)))),
-            h("strong", null, modEscPreview())))
-      : h("div", { className: "qbot-ptModEscOff" }, t("pt.modEscOffHint")));
-
-  /** 步骤 2：违规类型勾选。 */
-  const modCatsStep = modStep("2", t("pt.modSecCats"), "",
-    h("div", { className: "qbot-ptModCats" },
-      MOD_CATS.map((cat) => h("label", { key: cat, className: "qbot-ptModCat" },
-        h("input", { type: "checkbox", className: "qbot-checkbox",
-          checked: modCfg.categories.includes(cat),
-          onChange: () => {
-            const on = modCfg.categories.includes(cat);
-            setModCfg((c) => ({
-              ...c,
-              categories: on
-                ? c.categories.filter((x) => x !== cat)
-                : [...c.categories, cat],
-            }));
-          } }),
-        h("span", null, t(`pt.modCat.${cat}`))))));
-
-  /** 审核配置 pane：Hero 概览 + 两个逻辑分组 + 沉底保存。 */
-  const modConfigPane = h(React.Fragment, null,
-    h("div", { className: `qbot-ptModHero${modCfgLoaded && modCfg.enabled ? " is-on" : ""}` },
-      h("div", { className: "qbot-ptModHeroMain" },
-        h("div", { className: "qbot-ptModHeroTitle" },
-          h("span", { className: "qbot-ptModHeroIcon", "aria-hidden": "true" }, modCfgLoaded && modCfg.enabled ? "✓" : "◎"),
-          h("strong", null, t("pt.modCfgTitle")),
-          modCfgLoaded
-            ? h("span", { className: `qbot-ptModStatus${modCfg.enabled ? " is-on" : " is-off"}` },
-                h("span", { className: "qbot-ptModStatusDot" }),
-                modCfg.enabled ? t("pt.modOn") : t("pt.modOff"))
-            : null),
-        h("div", { className: "qbot-ptModHeroDesc" }, t("pt.modCfgDesc")),
-        modCfgLoaded
-          ? h("div", { className: "qbot-ptModHeroSummary" },
-              h("span", null, fmt("pt.modSummaryCats", String(modCfg.categories.length))),
-              h("span", null, fmt("pt.modSummaryDur", durRangeLabel(modCfg.durations))))
-          : null)),
-
-    modCfgLoaded
-      ? h(React.Fragment, null,
-          // ── 分组一：开关与检测范围 ──────────────────────────────────────
-          modGroupHead(t("pt.modGroupDetect"), t("pt.modGroupDetectDesc")),
-          h("div", { className: "qbot-ptModGroup" },
-            modStep("1", t("pt.modSecEnable"), "",
-              h("label", { className: "qbot-ptModCheck" },
-                h("input", { type: "checkbox", className: "qbot-checkbox",
-                  checked: modCfg.enabled, disabled: !canAdmin,
-                  onChange: (e: any) => setModCfg((c) => ({ ...c, enabled: e.target.checked })) }),
-                h("span", null, t("pt.modEnableCheck")))),
-            modCatsStep,
-          // ── 分组二：处罚规则与例外 ──────────────────────────────────────
-          modGroupHead(t("pt.modGroupPunish"), t("pt.modGroupPunishDesc")),
-          h("div", { className: "qbot-ptModGroup" },
-            modStep("3", t("pt.modSecRules"), "",
-              h("textarea", { className: "qbot-ptTextarea", rows: 3,
+  /**
+   * 审核配置：一条朴素的设置清单。
+   * 与「配置」页共用 SettingRow：没有卡片、没有步骤号、没有状态徽标，说明能省就省。
+   */
+  const modConfigPane = !modCfgLoaded
+    ? h("div", { className: "qbot-settingDesc" }, t("common.loading"))
+    : h("div", { className: "qbot-ptModCfg" },
+        h("div", { className: "qbot-settingList" },
+          SettingRow({
+            rowKey: "modEnabled",
+            label: t("pt.modEnableCheck"),
+            control: h("input", {
+              type: "checkbox", className: "qbot-switch",
+              checked: modCfg.enabled, disabled: !canAdmin,
+              onChange: (e: any) => setModCfg((c) => ({ ...c, enabled: e.target.checked })),
+              "aria-label": t("pt.modEnableCheck"),
+            }),
+          }),
+          SettingRow({
+            rowKey: "modCats",
+            label: t("pt.modSecCats"),
+            wide: true,
+            control: h("div", { className: "qbot-ptModCats" },
+              MOD_CATS.map((cat) => {
+                const on = modCfg.categories.includes(cat);
+                return h("label", { key: cat, className: "qbot-ptModCat" },
+                  h("input", {
+                    type: "checkbox", className: "qbot-checkbox",
+                    checked: on, disabled: !canAdmin,
+                    onChange: () => setModCfg((c) => ({
+                      ...c,
+                      categories: on ? c.categories.filter((x) => x !== cat) : [...c.categories, cat],
+                    })),
+                  }),
+                  h("span", null, t(`pt.modCat.${cat}`)));
+              })),
+          }),
+          SettingRow({
+            rowKey: "modRules",
+            label: t("pt.modSecRules"),
+            wide: true,
+            control: h("div", { className: "qbot-settingStack" },
+              h("textarea", {
+                className: "qbot-textarea", rows: 3,
                 value: modRulesText, placeholder: t("pt.modRulesPlaceholder"),
-                onChange: (e: any) => setModRulesText(e.target.value) }),
-              // 规则自测：用草稿配置判定，改完规则不用先保存；只显示模型判定，不真的禁言。
-              h("div", { className: "qbot-ptModTest" },
-                h("div", { className: "qbot-ptModTestTitle" }, t("pt.modTestTitle")),
-                h("div", { className: "qbot-ptModTestRow" },
-                  h("input", { className: "qbot-settingInput", value: modTestText,
-                    placeholder: t("pt.modTestPlaceholder"),
-                    onChange: (e: any) => setModTestText(e.target.value),
-                    "aria-label": t("pt.modTestTitle") }),
-                  adminBtn("mod.test", t("pt.modTestBtn"), testModeration)),
-                modTestResult
-                  ? h("div", { className: `qbot-ptModTestResult is-${modTestResult.level}` },
-                      h("span", { className: `qbot-ptModLevel is-${modTestResult.level}` },
-                        t(`pt.modLevel.${modTestResult.level}`)),
-                      h("span", { className: "qbot-ptModTestReason" },
-                        modTestResult.reason || t("pt.modTestNoReason")),
-                      modTestResult.category && modTestResult.category !== "none"
-                        ? h("span", { className: "qbot-ptModTestChip" },
-                            fmt("pt.modTestCat", t(`pt.modCat.${modTestResult.category}`)))
-                        : null,
-                      h("span", { className: "qbot-ptModTestChip" },
-                        fmt("pt.modTestRule", modTestResult.rule || t("pt.modTestNoRule"))),
-                      h("span", { className: "qbot-ptModTestChip" },
-                        fmt("pt.modTestDuration", fmtDuration(modTestResult.minutes))))
-                  : null)),
-            modStep("4", t("pt.modSecDuration"), "",
-              h("div", { className: "qbot-ptGrid" },
-                h("div", { className: "qbot-ptField" },
-                  h("div", { className: "qbot-ptDurRange" },
-                    h("input", { className: "qbot-settingInput", type: "number", min: 1, max: 43200,
-                      value: modCfg.durations.min,
-                      onChange: (e: any) => setModCfg((c) => ({ ...c,
-                        durations: { ...c.durations, min: e.target.value } })),
-                      "aria-label": t("pt.modRangeFrom") }),
-                    h("span", { className: "qbot-ptDurSep", "aria-hidden": "true" }, "~"),
-                    h("input", { className: "qbot-settingInput", type: "number", min: 1, max: 43200,
-                      value: modCfg.durations.max,
-                      onChange: (e: any) => setModCfg((c) => ({ ...c,
-                        durations: { ...c.durations, max: e.target.value } })),
-                      "aria-label": t("pt.modRangeTo") }))))),
-            modEscalateStep,
-            modStep("6", t("pt.modSecWhite"), "",
-              h("textarea", { className: "qbot-ptTextarea", rows: 2,
-                value: modWhiteText, placeholder: t("pt.modWhitePlaceholder"),
-                onChange: (e: any) => setModWhiteText(e.target.value) }))),
-          h("div", { className: "qbot-ptModSaveBar" },
-            adminBtn("mod.save", t("common.save"), saveModeration, true))))
-      : null);
+                disabled: !canAdmin,
+                onChange: (e: any) => setModRulesText(e.target.value),
+              }),
+              h("div", { className: "qbot-ptModTestRow" },
+                h("input", {
+                  className: "qbot-settingInput", value: modTestText,
+                  placeholder: t("pt.modTestPlaceholder"), disabled: !canAdmin,
+                  onChange: (e: any) => setModTestText(e.target.value),
+                  "aria-label": t("pt.modTestTitle"),
+                }),
+                adminBtn("mod.test", t("pt.modTestBtn"), testModeration)),
+              modTestResult
+                ? h("div", { className: "qbot-settingDesc" },
+                    `${t(`pt.modLevel.${modTestResult.level}`)} · ${modTestResult.reason || t("pt.modTestNoReason")} · ${fmtDuration(modTestResult.minutes)}`)
+                : null),
+          }),
+          SettingRow({
+            rowKey: "modDur",
+            label: t("pt.modDurLabel"),
+            control: h("div", { className: "qbot-ptDurRange" },
+              h("input", {
+                className: "qbot-settingInput", type: "number", min: 1, max: 43200,
+                value: modCfg.durations.min, disabled: !canAdmin,
+                onChange: (e: any) => setModCfg((c) => ({ ...c, durations: { ...c.durations, min: e.target.value } })),
+                "aria-label": t("pt.modRangeFrom"),
+              }),
+              h("span", { className: "qbot-ptDurSep", "aria-hidden": "true" }, "~"),
+              h("input", {
+                className: "qbot-settingInput", type: "number", min: 1, max: 43200,
+                value: modCfg.durations.max, disabled: !canAdmin,
+                onChange: (e: any) => setModCfg((c) => ({ ...c, durations: { ...c.durations, max: e.target.value } })),
+                "aria-label": t("pt.modRangeTo"),
+              })),
+          }),
+          SettingRow({
+            rowKey: "modEsc",
+            label: t("pt.modEscEnableCheck"),
+            control: h("input", {
+              type: "checkbox", className: "qbot-switch",
+              checked: modCfg.escalateEnabled, disabled: !canAdmin,
+              onChange: (e: any) => setModCfg((c) => ({ ...c, escalateEnabled: e.target.checked })),
+              "aria-label": t("pt.modEscEnableCheck"),
+            }),
+          }),
+          modCfg.escalateEnabled
+            ? SettingRow({
+                rowKey: "modEscOpts",
+                label: t("pt.modEscOptions"),
+                wide: true,
+                control: h("div", { className: "qbot-settingStack" },
+                  h("div", { className: "qbot-ptGrid" },
+                    h("label", { className: "qbot-ptField qbot-ptFieldWide" },
+                      h("span", null, t("pt.modEscMode")),
+                      h("select", {
+                        className: "qbot-settingSelect", value: modCfg.escalateMode,
+                        disabled: !canAdmin,
+                        onChange: (e: any) => setModCfg((c) => ({ ...c, escalateMode: e.target.value as EscalateMode })),
+                        "aria-label": t("pt.modEscMode"),
+                      },
+                        (["linear", "geometric", "custom"] as const).map((m) =>
+                          h("option", { key: m, value: m }, t(`pt.modEscMode.${m}`))))),
+                    modCfg.escalateMode === "custom"
+                      ? null
+                      : h("label", { className: "qbot-ptField" },
+                          h("span", null, t("pt.modEscFactor")),
+                          h("input", {
+                            className: "qbot-settingInput", type: "number", min: 0.1, max: 10, step: 0.1,
+                            value: modCfg.escalateFactor, disabled: !canAdmin,
+                            onChange: (e: any) => setModCfg((c) => ({ ...c, escalateFactor: e.target.value })),
+                            "aria-label": t("pt.modEscFactor"),
+                          })),
+                    h("label", { className: "qbot-ptField" },
+                      h("span", null, t("pt.modEscCap")),
+                      h("input", {
+                        className: "qbot-settingInput", type: "number", min: 1, max: 43200,
+                        value: modCfg.escalateCap, disabled: !canAdmin,
+                        onChange: (e: any) => setModCfg((c) => ({ ...c, escalateCap: e.target.value })),
+                        "aria-label": t("pt.modEscCap"),
+                      })),
+                    h("label", { className: "qbot-ptField" },
+                      h("span", null, t("pt.modEscWindow")),
+                      h("input", {
+                        className: "qbot-settingInput", type: "number", min: 1, max: 3650,
+                        value: modCfg.strikeWindowDays, disabled: !canAdmin,
+                        onChange: (e: any) => setModCfg((c) => ({ ...c, strikeWindowDays: e.target.value })),
+                        "aria-label": t("pt.modEscWindow"),
+                      }))),
+                  modCfg.escalateMode === "custom"
+                    ? h("textarea", {
+                        className: "qbot-textarea", rows: 2, value: modStepsText,
+                        placeholder: t("pt.modEscStepsPlaceholder"), disabled: !canAdmin,
+                        onChange: (e: any) => setModStepsText(e.target.value),
+                        "aria-label": t("pt.modEscSteps"),
+                      })
+                    : null,
+                  h("div", { className: "qbot-settingDesc" },
+                    `${fmt("pt.modEscPreview", fmtDuration(rangeMid(modCfg.durations)))} ${modEscPreview()}`)),
+              })
+            : null,
+          SettingRow({
+            rowKey: "modWhite",
+            label: t("pt.modSecWhite"),
+            wide: true,
+            control: h("textarea", {
+              className: "qbot-textarea", rows: 2,
+              value: modWhiteText, placeholder: t("pt.modWhitePlaceholder"),
+              disabled: !canAdmin,
+              onChange: (e: any) => setModWhiteText(e.target.value),
+            }),
+          })),
+        h("div", { className: "qbot-settingActions" },
+          adminBtn("mod.save", t("common.save"), saveModeration, true)));
 
   /** 处罚记录 pane：概览统计 + 时间线卡片（仅最近 30 条）。 */
   const recentLogs = modLogs.slice(0, 30);
+  /** 最新一条（按时间戳取最大，不依赖接口排序），卡片要单独高亮。 */
+  const latestLogIndex = (() => {
+    let best = 0;
+    let bestAt = -Infinity;
+    recentLogs.forEach((log, i) => {
+      const t = Date.parse(log.at);
+      if (!Number.isNaN(t) && t > bestAt) { bestAt = t; best = i; }
+    });
+    return best;
+  })();
   const modLogStats = h("div", { className: "qbot-ptModStats" },
     h("div", { className: "qbot-ptModStat" },
       h("strong", null, String(recentLogs.length)), h("span", null, t("pt.modStatTotal"))),
@@ -1063,44 +1087,75 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     h("div", { className: "qbot-ptModStat is-fail" },
       h("strong", null, String(recentLogs.filter((l) => !!l.error).length)), h("span", null, t("pt.modStatFailed"))));
 
+  /** 轮播步进：>2 张环形循环（首尾相接），≤2 张线性夹紧。 */
+  const stepLog = (dir: 1 | -1) => setActiveLog((cur) => {
+    const n = recentLogs.length;
+    if (n <= 2) return Math.max(0, Math.min(n - 1, cur + dir));
+    return (cur + dir + n) % n;
+  });
+
   const modLogCard = (log: ModLog, i: number) => {
     const who = log.senderName || log.sender || "?";
-    return h("div", { key: i, className: `qbot-ptModRec is-${log.level}${log.error ? " is-failed" : ""}` },
-      h("span", { className: "qbot-ptModRecDot", "aria-hidden": "true" }),
-      h("div", { className: "qbot-ptModRecCard" },
-        h("div", { className: "qbot-ptModRecHead" },
-          h("span", { className: "qbot-ptModRecAvatar", "aria-hidden": "true" }, who.slice(0, 1).toUpperCase()),
-          h("span", { className: "qbot-ptModRecWho" }, who),
-          h("span", { className: `qbot-ptModLevel is-${log.level}` }, t(`pt.modLevel.${log.level}`)),
-          h("time", { className: "qbot-ptModRecTime" }, formatTime(log.at))),
-        h("div", { className: "qbot-ptModRecQuote" }, log.content || "—"),
-        h("div", { className: "qbot-ptModRecReason" },
-          h("span", { className: "qbot-ptModRecReasonTag" }, t("pt.modReasonLabel")),
-          h("span", null, log.reason || log.category)),
-        h("div", { className: "qbot-ptModRecChips" },
-          log.privileged
-            ? h("span", { className: "qbot-ptModChip is-meta" }, t("pt.modSilent"))
-            : h("span", { className: "qbot-ptModChip" }, fmt("pt.modDuration", fmtDuration(log.minutes))),
-          log.source
-            ? h("span", { className: "qbot-ptModChip is-meta" },
-                t(log.source === "behavior" ? "pt.modSourceBehavior" : log.source === "local" ? "pt.modSourceLocal" : "pt.modSourceLlm"))
-            : null,
-          log.recalled
-            ? h("span", { className: "qbot-ptModChip is-ok" }, t("pt.modRecalled"))
-            : null,
-          typeof log.strikeCount === "number"
-            ? h("span", { className: "qbot-ptModChip is-strike" }, fmt("pt.modStrikeShort", String(log.strikeCount)))
-            : null,
-          log.escalated && typeof log.strikeCount === "number"
-            ? h("span", { className: "qbot-ptModChip is-meta" },
-                fmt("pt.modStrike", String(log.strikeCount), String(log.baseMinutes ?? 0), String(log.minutes)))
-            : null,
-          log.error ? h("span", { className: "qbot-ptModChip is-error" }, t("pt.modFailed")) : null),
-        log.error ? h("div", { className: "qbot-ptModRecErr" }, modErrorText(log.error)) : null,
-        log.noticeError ? h("div", { className: "qbot-ptModRecErr is-warn" }, `${t("pt.modNoticeFailed")}：${log.noticeError}`) : null));
+    const n = recentLogs.length;
+    // 环形偏移：last 的左边是 first，first 的右边是 last（≤2 张时不做环）
+    const rawOff = i - activeLog;
+    const off = n > 2 ? (((rawOff % n) + n) % n > n / 2 ? ((rawOff % n) + n) % n - n : ((rawOff % n) + n) % n) : rawOff;
+    const abs = Math.abs(off);
+    const active = off === 0;
+    return h("article", {
+      key: i,
+      className: `qbot-ptModCard${active ? " is-active" : ""}${i === latestLogIndex ? " is-latest" : ""}`,
+      role: "button",
+      tabIndex: active ? 0 : -1,
+      "aria-current": active ? "true" : undefined,
+      title: `${who} · ${formatTime(log.at)}`,
+      style: {
+        transform: `translateX(${off * 178 + dragDx}px) rotateY(${off * -18}deg) translateZ(${-Math.min(abs, 3) * 85}px) scale(${1 - Math.min(abs, 3) * 0.05})`,
+        zIndex: String(20 - Math.min(abs, 6)),
+        opacity: abs > 3 ? 0 : Math.max(0.35, 1 - Math.max(0, abs - 1) * 0.3),
+        pointerEvents: abs > 3 ? "none" : "auto",
+        visibility: abs > 4 ? "hidden" : "visible",
+      },
+      onClick: () => { if (!active && !movedRef.current) setActiveLog(i); },
+      onKeyDown: (e: any) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveLog(i); }
+      },
+    },
+      h("div", { className: "qbot-ptModCardTop" },
+        h("span", { className: "qbot-ptModRecAvatar", "aria-hidden": "true" }, who.slice(0, 1).toUpperCase()),
+        h("span", { className: "qbot-ptModRecWho", title: who }, who),
+        h("time", { className: "qbot-ptModCardDate", title: formatTime(log.at) }, formatTime(log.at).slice(5)),
+        h("span", { className: `qbot-ptModLevel is-${log.level}` }, t(`pt.modLevel.${log.level}`))),
+      h("p", { className: "qbot-ptModCardMsg", title: log.content || "" }, log.content || "—"),
+      h("div", { className: "qbot-ptModCardMeta" },
+        i === latestLogIndex ? h("span", { className: "qbot-ptModChip is-latest" }, t("pt.modLatest")) : null,
+        log.privileged
+          ? h("span", { className: "qbot-ptModChip is-meta" }, t("pt.modSilent"))
+          : h("span", { className: "qbot-ptModChip" }, fmt("pt.modDuration", fmtDuration(log.minutes))),
+        typeof log.strikeCount === "number"
+          ? h("span", { className: "qbot-ptModChip is-strike" }, fmt("pt.modStrikeShort", String(log.strikeCount)))
+          : null,
+        log.error ? h("span", { className: "qbot-ptModChip is-error" }, t("pt.modFailed")) : null),
+      h("div", { className: "qbot-ptModRecReason" },
+        h("span", { className: "qbot-ptModRecReasonTag" }, t("pt.modReasonLabel")),
+        h("span", null, log.reason || log.category)),
+      h("div", { className: "qbot-ptModCardMeta" },
+        log.source
+          ? h("span", { className: "qbot-ptModChip is-meta" },
+              t(log.source === "behavior" ? "pt.modSourceBehavior" : log.source === "local" ? "pt.modSourceLocal" : "pt.modSourceLlm"))
+          : null,
+        log.recalled ? h("span", { className: "qbot-ptModChip is-ok" }, t("pt.modRecalled")) : null,
+        log.escalated && typeof log.strikeCount === "number"
+          ? h("span", { className: "qbot-ptModChip is-meta" },
+              fmt("pt.modStrike", String(log.strikeCount), String(log.baseMinutes ?? 0), String(log.minutes)))
+          : null),
+      log.error ? h("div", { className: "qbot-ptModRecErr" }, modErrorText(log.error)) : null,
+      log.noticeError
+        ? h("div", { className: "qbot-ptModRecErr is-warn" }, `${t("pt.modNoticeFailed")}：${log.noticeError}`)
+        : null);
   };
 
-  const modLogsPane = h(React.Fragment, null,
+  const modLogsPane = h("div", { className: "qbot-ptModCfg" },
     h("div", { className: "qbot-ptModLogHead" },
       h("div", { className: "qbot-ptModLogHeadText" },
         h("strong", null, t("pt.modLogsTitle")),
@@ -1108,7 +1163,69 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     modLogsLoaded && recentLogs.length
       ? h(React.Fragment, null,
           modLogStats,
-          h("div", { className: "qbot-ptModTimeline" }, recentLogs.map(modLogCard)))
+          h("div", {
+            className: `qbot-ptModStage${dragging ? " is-dragging" : ""}`,
+            onPointerDown: (e: any) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              dragRef.current = { x: e.clientX, dx: 0 };
+              movedRef.current = false;
+              setDragging(true);
+            },
+            onPointerMove: (e: any) => {
+              const drag = dragRef.current;
+              if (!drag) return;
+              const dx = e.clientX - drag.x;
+              drag.dx = dx;
+              if (Math.abs(dx) > 4) movedRef.current = true;
+              if (movedRef.current) setDragDx(dx);
+            },
+            onPointerUp: (e: any) => {
+              const drag = dragRef.current;
+              dragRef.current = null;
+              setDragging(false);
+              if (!drag) return;
+              const dx = e.clientX - drag.x;
+              setDragDx(0);
+              if (Math.abs(dx) >= 60) {
+                if (dx < 0) stepLog(1);
+                else stepLog(-1);
+              }
+            },
+            onPointerCancel: () => {
+              dragRef.current = null;
+              setDragging(false);
+              setDragDx(0);
+            },
+            onPointerLeave: () => {
+              const drag = dragRef.current;
+              dragRef.current = null;
+              setDragging(false);
+              if (!drag) return;
+              setDragDx(0);
+              if (Math.abs(drag.dx) >= 60) {
+                if (drag.dx < 0) stepLog(1);
+                else setActiveLog((cur) => Math.max(0, cur - 1));
+              }
+            },
+          },
+            h("div", { className: "qbot-ptModStageTrack" },
+              recentLogs.map((log, i) => modLogCard(log, i))),
+            recentLogs.length > 1
+              ? h("button", {
+                  type: "button", className: "qbot-ptModArrow is-prev",
+                  "aria-label": t("pt.modScrollPrev"),
+                  disabled: recentLogs.length <= 2 && activeLog <= 0,
+                  onClick: () => stepLog(-1),
+                }, "‹")
+              : null,
+            recentLogs.length > 1
+              ? h("button", {
+                  type: "button", className: "qbot-ptModArrow is-next",
+                  "aria-label": t("pt.modScrollNext"),
+                  disabled: recentLogs.length <= 2 && activeLog >= recentLogs.length - 1,
+                  onClick: () => stepLog(1),
+                }, "›")
+              : null))
       : h("div", { className: "qbot-ptModLogEmpty" },
           h("span", { className: "qbot-ptModLogEmptyIcon", "aria-hidden": "true" }, "◎"),
           h("strong", null, t("pt.modLogsEmpty")),
@@ -1125,7 +1242,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     }, busy === key ? t("common.loading") : label);
 
   /** 禁言成员 pane：当前被禁言成员 + 勾选后续费/减轻/解除。 */
-  const mutedPane = h(React.Fragment, null,
+  const mutedPane = h("div", { className: "qbot-ptModCfg" },
     h("div", { className: "qbot-ptModLogHead" },
       h("div", { className: "qbot-ptModLogHeadText" },
         h("strong", null, t("pt.mutedTitle")),
@@ -1181,8 +1298,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   ];
   const pickModTab = (k: string) => setModInnerTab(k as "config" | "logs" | "muted");
 
-  const moderationBody = block(t("pt.modGuideTitle"), t("pt.modGuideDesc"),
-    !group
+  const moderationBody = !group
       ? h("div", { className: "qbot-ptEmpty" },
           h("span", { className: "qbot-ptEmptyIcon" }, "⌁"),
           h("span", null, t("pt.groupNoSelect")))
@@ -1195,7 +1311,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
             : h(React.Fragment, null,
                 subNav(modTabs, modInnerTab, pickModTab),
                 h("div", { className: "qbot-ptModPane" },
-                  modInnerTab === "config" ? modConfigPane : modInnerTab === "logs" ? modLogsPane : mutedPane)));
+                  modInnerTab === "config" ? modConfigPane : modInnerTab === "logs" ? modLogsPane : mutedPane));
 
   /** 入群 AI 自动审批 pane：与 AI 审核一致的 Hero + 分组步骤 + 沉底保存布局。 */
   const joinAutoPane = h(React.Fragment, null,

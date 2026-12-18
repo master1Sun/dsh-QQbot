@@ -114,10 +114,5 @@ export declare class BotRuntimeManager {
     sync(): Promise<void>;
     /** 手动重连指定机器人（设置界面「重试连接」）。 */
     reconnect(appId?: string): Promise<BotRuntime | undefined>;
-    /**
-     * 复位某机器人的运行统计（设置界面「复位」按钮）：内存清零 + 立即落盘。
-     * 不传 appId 复位主机器人。返回被复位的机器人；不存在返回 undefined。
-     */
-    resetCounters(appId?: string): Promise<BotRuntime | undefined>;
     stopAll(): Promise<void>;
 }

@@ -11,11 +11,12 @@
  *  - 行为配置（工作区目录 / 消息回复策略 / 回复调优）同样按机器人独立保存，每个机器人一份完整 config；
  *  - 全部机器人默认同时连接（enabled），不存在「只连一个」的切换语义。
  */
+import { CONFIG_FIELD_KEYS } from "../../shared/config-schema.js";
+import { CONFIG_DEFAULTS } from "../../shared/config-defaults.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MAX_REPLIES_DEFAULT } from "../../shared/passive-reply.js";
 
 /** DSH 家目录下的插件数据目录。 */
 export function pluginDataDir(): string {
@@ -60,6 +61,25 @@ export async function writeJson(path: string, value: unknown, { privateFile = fa
   }
 }
 
+/**
+ * Windows 上 rename 偶发 EPERM/EACCES/EBUSY（杀毒、索引器、别的进程正持有句柄）。
+ * 这类占用是瞬时的，短退避重试几次比直接报错有用得多。
+ */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  const RETRIES = 5;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const transient = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (!transient || attempt >= RETRIES) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+    }
+  }
+}
+
 async function writeJsonOnce(path: string, value: unknown, privateFile: boolean): Promise<void> {
   await mkdir(pluginDataDir(), { recursive: true });
   // tmp 名带随机后缀：同进程并发写不同内容时不会复用同一个临时文件。
@@ -67,11 +87,29 @@ async function writeJsonOnce(path: string, value: unknown, privateFile: boolean)
   const text = JSON.stringify(value, null, 2);
   try {
     await writeFile(tmp, text, privateFile ? { mode: 0o600, encoding: "utf8" } : "utf8");
-    // Windows 上 rename 无法覆盖已存在文件，先删目标；POSIX 可直接覆盖，这里统一先删更安全。
-    await rm(path, { force: true });
-    await rename(tmp, path);
   } catch (error) {
-    await rm(tmp, { force: true });
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  try {
+    // 直接 rename 覆盖：Node 的 rename 在 Windows 上是 MoveFileEx(MOVEFILE_REPLACE_EXISTING)，
+    // 本来就能覆盖已存在文件。**不要先 rm 目标**——两条坑都踩过：
+    //   1) 宿主进程里的 rm 可能被安全删除类工具接管（本机 WorkBuddy 的 safe-delete shim），
+    //      删完留着句柄，紧接着 rename 就 EPERM，落盘失败（实测 schedules.json 反复失败，
+    //      连带 AI 脚本生成永远卡在「生成中」）；
+    //   2) rm 成功而 rename 失败时，目标文件直接消失——数据丢失窗口。
+    await renameWithRetry(tmp, path);
+  } catch (error) {
+    // 兜底：个别环境 rename 覆盖确实被拒（EEXIST/EPERM），退回「先删再改名」。
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "EPERM" || code === "EACCES") {
+      try {
+        await rm(path, { force: true });
+        await renameWithRetry(tmp, path);
+        return;
+      } catch { /* 落到下面统一清理并抛出原始错误 */ }
+    }
+    await rm(tmp, { force: true }).catch(() => undefined);
     throw error;
   }
 }
@@ -121,6 +159,8 @@ export interface StoredBotConfig {
   archiveMediaMaxFileMB?: number;
   /** 回复优先用 QQ Markdown。 */
   markdownReply?: boolean;
+  /** 单聊流式回复（边生成边推帧到 stream_messages，同一条气泡原地变长）。 */
+  streamReply?: boolean;
   /** 出站引用范围：off=不引用；at=仅群 @；all=群聊全部回复。 */
   quoteReply?: "off" | "at" | "all";
   /** 引用原话的字数上限（20–1000）。 */
@@ -196,88 +236,12 @@ export interface StoredBotConfig {
   [key: string]: unknown;
 }
 
-/** 行为配置字段（config.get / config.save 序列化时统一引用，不含传输/凭据字段）。 */
-export const BOT_CONFIG_FIELDS = [
-  "workspacePath", "agentPreset", "permissionPreset", "model", "secretEnv",
-  "allowC2c", "allowGroups", "allowUsers", "atContextMessages", "groupBufferMax",
-  "replyChunkChars", "maxRepliesPerMessage", "proactiveFallback", "archiveEnabled", "archiveMedia",
-  "archiveMediaMaxImageMB", "archiveMediaMaxVideoMB", "archiveMediaMaxFileMB",
-  "markdownReply", "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
-  "quoteReply", "quoteMaxChars", "respondToBots",
-  "multimodalInbound", "voiceTranscription", "asrEndpoint",
-  "sttBaseUrl", "sttApiKey", "sttModel",
-  "ttsReply", "ttsBaseUrl", "ttsApiKey", "ttsModel", "ttsVoice", "typingIndicator",
-  "approvalButtons", "fileIngestion",
-  "welcomeEnabled", "welcomeMessage", "reactionRecall", "bannedWords",
-  "memoryEnabled", "quotaPerDay", "replyLocale", "scheduleMaxPerChat",
-  "guildMessageEvents", "forumEvents",
-  "sanitizeReplies", "ssrfGuard", "localPathWhitelist", "permissionInjection", "permissionAdmins", "groupOverrides",
-] as const;
+/** 行为配置字段（config.get / config.save 序列化时统一引用，不含传输/凭据字段）。
+ *  从 shared/config-schema 派生——字段表只有一份，新增字段只改那一处。 */
+export const BOT_CONFIG_FIELDS: readonly string[] = CONFIG_FIELD_KEYS;
 
-/**
- * 行为配置默认值（与 config.ts resolveConfig 的缺省值一致）。
- * 建库 / 加载时把每个机器人 config 补齐到这份完整结构，使 bots.json 自包含、
- * 可直接作为文档阅读，避免「只存了改过的字段、其余靠运行时默认值」导致配置文件不全。
- * 注意：仅补齐「缺失」的字段，绝不强覆盖已显式设置的值。
- */
-export const DEFAULT_BEHAVIOR_CONFIG: StoredBotConfig = {
-  workspacePath: "",
-  agentPreset: "",
-  permissionPreset: "",
-  model: "",
-  secretEnv: "",
-  allowC2c: true,
-  allowGroups: ["*"],
-  allowUsers: ["*"],
-  atContextMessages: 10,
-  groupBufferMax: 50,
-  replyChunkChars: 1000,
-  maxRepliesPerMessage: MAX_REPLIES_DEFAULT,
-  proactiveFallback: false,
-  archiveEnabled: true,
-  archiveMedia: "off",
-  archiveMediaMaxImageMB: 8,
-  archiveMediaMaxVideoMB: 64,
-  archiveMediaMaxFileMB: 32,
-  markdownReply: true,
-  quoteReply: "at",
-  quoteMaxChars: 120,
-  respondToBots: false,
-  groupFullReply: true,
-  valueThreshold: 5,
-  groupCooldownMs: 60_000,
-  senderCooldownMs: 30_000,
-  multimodalInbound: true,
-  voiceTranscription: "note",
-  asrEndpoint: "",
-  sttBaseUrl: "",
-  sttApiKey: "",
-  sttModel: "whisper-1",
-  ttsReply: false,
-  ttsBaseUrl: "",
-  ttsApiKey: "",
-  ttsModel: "tts-1",
-  ttsVoice: "alloy",
-  typingIndicator: true,
-  approvalButtons: true,
-  fileIngestion: true,
-  welcomeEnabled: true,
-  welcomeMessage: "",
-  reactionRecall: true,
-  bannedWords: [],
-  memoryEnabled: true,
-  guildMessageEvents: false,
-  forumEvents: false,
-  quotaPerDay: 50,
-  replyLocale: "zh",
-  scheduleMaxPerChat: 15,
-  sanitizeReplies: true,
-  ssrfGuard: true,
-  localPathWhitelist: false,
-  permissionInjection: true,
-  permissionAdmins: [],
-  groupOverrides: {},
-};
+/** 行为配置默认值：从 shared/config-defaults 派生（单一事实来源）。 */
+export const DEFAULT_BEHAVIOR_CONFIG: StoredBotConfig = { ...CONFIG_DEFAULTS } as unknown as StoredBotConfig;
 
 /** 把行为配置补齐到完整结构（只填缺失键），返回是否发生过补齐。 */
 export function ensureCompleteConfig(

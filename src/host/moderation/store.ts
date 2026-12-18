@@ -15,6 +15,7 @@
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
+import { normalizeConfigMap } from "../infra/store-helpers.js";
 import {
   DEFAULT_ESCALATION, MUTE_MAX_MINUTES, normalizeEscalateSteps,
   type EscalateMode, type EscalationSettings,
@@ -274,14 +275,8 @@ export class ModerationStore {
   async #doLoad(): Promise<ModerationFile> {
     const raw = await readStoreJson<unknown>(MODERATION_PATH());
     const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    const configsRaw = src.configs && typeof src.configs === "object" ? src.configs as Record<string, unknown> : {};
-    const configs: Record<string, ModerationConfig> = {};
-    for (const [key, value] of Object.entries(configsRaw)) {
-      configs[key] = normalizeConfig(value);
-    }
-    const strikesRaw = src.strikes && typeof src.strikes === "object" ? src.strikes as Record<string, unknown> : {};
-    const strikes: Record<string, ModerationStrike> = {};
-    for (const [key, value] of Object.entries(strikesRaw)) strikes[key] = normalizeStrike(value);
+    const configs = normalizeConfigMap(src.configs, normalizeConfig);
+    const strikes = normalizeConfigMap(src.strikes, normalizeStrike);
     const legacy = Array.isArray(src.logs) ? (src.logs as ModerationLog[]).filter((l) => l && typeof l === "object") : [];
     const file: ModerationFile = { configs, strikes, ...(legacy.length ? { legacyLogs: legacy } : {}) };
     this.#file = file;

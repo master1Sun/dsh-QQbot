@@ -379,6 +379,11 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       return;
     }
     const raw = entry.command?.trim();
+    // 脚本还在后台生成（保存后异步回填 command）：这轮先跳过，别记成「未配置命令」的失败，
+    // 生成完成后下一次触发自然就能跑。
+    if (!raw && String((entry as { genStatus?: string }).genStatus ?? "") === "pending") {
+      return { skipped: true, reason: "脚本仍在生成中，本次先跳过" };
+    }
     if (!raw) throw new Error("该定时任务未配置要执行的命令");
     const command = normalizeScriptCommand(raw) ?? raw;
     if (command !== raw) {

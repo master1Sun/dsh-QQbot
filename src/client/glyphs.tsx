@@ -36,26 +36,35 @@ export function FolderUpGlyph() {
 
 /**
  * QQ 机器人 glyph（圆角方头 + 天线 + 双眼 + 微笑）。
- * 黑白配色：头身 currentColor 跟随主题文字色，眼嘴镂空透出背景。
+ * 空心描边风格：头身只描边不填色，眼珠实心点、嘴是描边曲线——和归档/会话里的
+ * 圆形头像占位共用同一套线性语言。currentColor 跟随主题文字色。
  * size 缺省时按 1em 渲染（跟随字号），显式传值则用像素——右侧面板 chip 等
  * 需要精确控制图标尺寸的场景使用后者。
  */
-export function QqBotGlyph(props: { className?: string; uid: string; size?: number }) {
+export function QqBotGlyph(props: {
+  className?: string;
+  size?: number;
+  /** @deprecated mask 方案取消后不再需要，仅为兼容旧调用点保留。 */
+  uid?: string;
+}) {
   const dim = typeof props.size === "number" ? `${props.size}px` : "1em";
   return h("svg", {
     viewBox: "0 0 24 24",
     width: dim,
     height: dim,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.7,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
     focusable: "false",
     "aria-hidden": "true",
     className: props.className,
   },
-    h("circle", { cx: 12, cy: 2.9, r: 1.2, fill: "currentColor" }),
-    h("line", { x1: 12, y1: 4, x2: 12, y2: 6.2, stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }),
-    h("mask", { id: `qbot-face-${props.uid}` },
-      h("rect", { x: 0, y: 0, width: 24, height: 24, fill: "#fff" }),
-      h("circle", { cx: 9.3, cy: 12, r: 1.6, fill: "#000" }),
-      h("circle", { cx: 14.7, cy: 12, r: 1.6, fill: "#000" }),
-      h("path", { d: "M9.4 15.1 Q12 17.1 14.6 15.1", fill: "none", stroke: "#000", strokeWidth: 1.5, strokeLinecap: "round" })),
-    h("rect", { x: 4.5, y: 6, width: 15, height: 13, rx: 4.5, fill: "currentColor", mask: `url(#qbot-face-${props.uid})` }));
+    h("circle", { cx: 12, cy: 2.9, r: 1.1, fill: "currentColor", stroke: "none" }),
+    h("line", { x1: 12, y1: 4, x2: 12, y2: 6.2 }),
+    h("rect", { x: 4.5, y: 6, width: 15, height: 13, rx: 4.5 }),
+    h("circle", { cx: 9.5, cy: 12.2, r: 1.5, fill: "currentColor", stroke: "none" }),
+    h("circle", { cx: 14.5, cy: 12.2, r: 1.5, fill: "currentColor", stroke: "none" }),
+    h("path", { d: "M9.4 15.2 Q12 17.2 14.6 15.2", strokeWidth: 1.5 }));
 }

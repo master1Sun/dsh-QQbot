@@ -32,6 +32,13 @@ export function shanghaiDay(date: Date = new Date()): string {
   return `${shanghaiMonth(date)}-${d}`;
 }
 
+/** 取上海时间的小时键，形如 2026-09-09T14（24 小时曲线的桶，按字符串排序即按时间排序）。 */
+export function shanghaiHourKey(date: Date = new Date()): string {
+  const sh = shanghaiWallClock(date);
+  const h = String(sh.getUTCHours()).padStart(2, "0");
+  return `${shanghaiDay(date)}T${h}`;
+}
+
 /** 序列化为上海时间 ISO 字符串（含 +08:00 偏移，可被 new Date() 往返解析）。 */
 export function toShanghaiISO(date: Date = new Date()): string {
   const shifted = new Date(date.getTime() + SHANGHAI_OFFSET_MS);

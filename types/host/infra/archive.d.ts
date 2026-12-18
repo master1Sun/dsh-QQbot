@@ -83,15 +83,6 @@ export interface ArchiveReadResult {
     /** 读取涉及的文件数（历史字段名，供 UI 提示覆盖范围）。 */
     daysRead: number;
 }
-/**
- * 读取归档最近记录（设置页「消息归档」弹窗用）：
- * 汇总各会话月份文件的记录，按 ts 倒序取 limit 条；bot 非空时只返回该机器人的记录。
- * 单条 JSON 解析失败跳过，不影响整体（归档为只读操作，绝不写回）。
- */
-export declare function readArchiveRecords(opts?: {
-    bot?: string;
-    limit?: number;
-}): Promise<ArchiveReadResult>;
 /** 会话下的月份归档项（左栏「会话 → 月份」二级分组用，倒序：最新月份在前）。 */
 export interface ArchivedMonth {
     /** 月份键 `YYYY-MM`。 */
@@ -159,22 +150,6 @@ export interface ArchiveStats {
 /** 运营总览用：一次扫描聚合归档的消息分类、会话来源、月份与活跃会话。 */
 export declare function archiveStats(bot?: string): Promise<ArchiveStats>;
 /**
- * 列举每个归档天的记录条数（按机器人过滤），供设置页日期列表展示。
- * 新结构按会话+月份存文件，这里从记录 ts 重新按天聚合，UI 的日期列表语义保持不变。
- */
-export declare function listArchiveDays(bot?: string, logger?: Logger): Promise<Array<{
-    day: string;
-    count: number;
-}>>;
-/**
- * 读取指定一天的归档（跨所有会话的该月文件，时间倒序取最新 limit 条）。
- */
-export declare function readArchiveDay(opts?: {
-    day?: string;
-    bot?: string;
-    limit?: number;
-}): Promise<ArchiveReadResult>;
-/**
  * 读取指定会话（group:<openid> / c2c:<openid>）的归档记录，支持按月份过滤、倒序/升序、分页。
  * 新结构下按月份可直接定位单个文件，无需全库扫描。
  *  - order 默认 "desc"：最新记录在前（右栏时间倒序展示）；
@@ -203,13 +178,5 @@ export declare function removeArchiveChat(opts?: {
 }): Promise<{
     removed: number;
     filesDeleted: string[];
-}>;
-/** 删除某天的归档记录（跨所有会话；按机器人过滤；bot 为空清空全天）。 */
-export declare function removeArchiveDay(opts?: {
-    day?: string;
-    bot?: string;
-}): Promise<{
-    removed: number;
-    fileDeleted: boolean;
 }>;
 export {};

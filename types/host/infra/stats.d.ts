@@ -11,4 +11,8 @@ export declare class StatsStore {
     loadDaily(appId: string): Promise<Record<string, number>>;
     /** 落盘某机器人的按天收到消息数（只保留最近 DAILY_KEEP_DAYS 天）。 */
     saveDaily(appId: string, daily: Record<string, number>): Promise<void>;
+    /** 读某机器人的按小时收到消息数；文件缺失/损坏返回空表。 */
+    loadHourly(appId: string): Promise<Record<string, number>>;
+    /** 落盘某机器人的按小时收到消息数（只保留最近 HOURLY_KEEP_HOURS 小时；键的字典序即时间序）。 */
+    saveHourly(appId: string, hourly: Record<string, number>): Promise<void>;
 }

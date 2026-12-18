@@ -26,6 +26,9 @@ export declare function ScheduleManager(props: {
     forceScope?: "current" | "all";
     /** 弹窗场景提供关闭回调；嵌入场景不传则不渲染关闭按钮。 */
     onClose?: () => void;
+    /** 右栏面板形态（没有定高父级）：内容交给外层 .qbot-mainBody 当唯一滚动容器，
+     *  内层不再各自建滚动区 —— 否则滚轮会被内层的 overscroll-behavior: contain 吃掉。 */
+    paneMode?: boolean;
     /** 平台提示回调（文件工作台 ctx.toast 等）；传入后用平台 toast 承载所有提示，不再渲染内嵌提示条。 */
     toast?: (level: "ok" | "info" | "error", msg: string) => void;
 }): React.DetailedReactHTMLElement<React.InputHTMLAttributes<HTMLInputElement>, HTMLInputElement>;

@@ -97,14 +97,6 @@ function monthFile(chatDir: string, month: string): MonthFile {
   return { chatDir, month, path: join(archiveRoot(), chatDir, `${month}.jsonl`), rel };
 }
 
-/** 记录是否有效且匹配机器人过滤（bot 为空不过滤）。 */
-function recordMatchesBot(record: unknown, bot: string): boolean {
-  return (
-    !!(record && typeof record === "object" && typeof (record as ArchivedEntry).content === "string") &&
-    !(bot && (record as ArchivedEntry).bot && (record as ArchivedEntry).bot !== bot)
-  );
-}
-
 function safeParseRecord(line: string): ArchivedEntry | null {
   try {
     const parsed = JSON.parse(line);
@@ -160,10 +152,6 @@ async function cleanupOrphanMedia(candidates: Set<string>): Promise<void> {
     const name = key.slice(sep + 1);
     await removeArchivedMedia(kind === "video" || kind === "file" ? kind : "image", name);
   }
-}
-
-function byTsDesc(a: ArchivedEntry, b: ArchivedEntry): number {
-  return a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0;
 }
 
 // ── 旧结构迁移 ──────────────────────────────────────────────────────────────
@@ -408,33 +396,6 @@ export interface ArchiveReadResult {
   daysRead: number;
 }
 
-/**
- * 读取归档最近记录（设置页「消息归档」弹窗用）：
- * 汇总各会话月份文件的记录，按 ts 倒序取 limit 条；bot 非空时只返回该机器人的记录。
- * 单条 JSON 解析失败跳过，不影响整体（归档为只读操作，绝不写回）。
- */
-export async function readArchiveRecords(opts: { bot?: string; limit?: number } = {}): Promise<ArchiveReadResult> {
-  await ensureMigration();
-  const bot = typeof opts.bot === "string" ? opts.bot : "";
-  const limit = Math.min(500, Math.max(10, Number(opts.limit) || 120));
-  const files = await listMonthFiles();
-  const collected: ArchivedEntry[] = [];
-  for (const file of files) {
-    for (const line of await readLines(file.path)) {
-      const parsed = safeParseRecord(line);
-      if (!parsed || typeof parsed.content !== "string") continue;
-      if (bot && parsed.bot && parsed.bot !== bot) continue;
-      collected.push(parsed);
-    }
-  }
-  collected.sort(byTsDesc);
-  return {
-    records: collected.slice(0, limit),
-    moreAvailable: collected.length > limit,
-    daysRead: files.length,
-  };
-}
-
 /** 会话下的月份归档项（左栏「会话 → 月份」二级分组用，倒序：最新月份在前）。 */
 export interface ArchivedMonth {
   /** 月份键 `YYYY-MM`。 */
@@ -621,54 +582,6 @@ export async function archiveStats(bot = ""): Promise<ArchiveStats> {
 }
 
 /**
- * 列举每个归档天的记录条数（按机器人过滤），供设置页日期列表展示。
- * 新结构按会话+月份存文件，这里从记录 ts 重新按天聚合，UI 的日期列表语义保持不变。
- */
-export async function listArchiveDays(
-  bot = "",
-  logger?: Logger,
-): Promise<Array<{ day: string; count: number }>> {
-  await ensureMigration(logger);
-  const counts = new Map<string, number>();
-  for (const file of await listMonthFiles()) {
-    for (const line of await readLines(file.path)) {
-      const record = safeParseRecord(line);
-      if (!record || !recordMatchesBot(record, bot)) continue;
-      const ts = typeof record.ts === "string" ? record.ts : "";
-      if (!/^\d{4}-\d{2}-\d{2}/.test(ts)) continue;
-      const day = ts.slice(0, 10);
-      counts.set(day, (counts.get(day) ?? 0) + 1);
-    }
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([day, count]) => ({ day, count }));
-}
-
-/**
- * 读取指定一天的归档（跨所有会话的该月文件，时间倒序取最新 limit 条）。
- */
-export async function readArchiveDay(opts: { day?: string; bot?: string; limit?: number } = {}): Promise<ArchiveReadResult> {
-  await ensureMigration();
-  const day = typeof opts.day === "string" ? opts.day : "";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { records: [], moreAvailable: false, daysRead: 0 };
-  const bot = typeof opts.bot === "string" ? opts.bot : "";
-  const limit = Math.min(500, Math.max(10, Number(opts.limit) || 500));
-  const files = (await listMonthFiles()).filter((f) => f.month === day.slice(0, 7));
-  const matched: ArchivedEntry[] = [];
-  for (const file of files) {
-    for (const line of await readLines(file.path)) {
-      const record = safeParseRecord(line);
-      if (!record || !recordMatchesBot(record, bot)) continue;
-      if (typeof record.ts === "string" && record.ts.slice(0, 10) === day) matched.push(record);
-    }
-  }
-  matched.sort(byTsDesc);
-  const picked = matched.slice(0, limit);
-  return { records: picked, moreAvailable: matched.length > limit, daysRead: files.length };
-}
-
-/**
  * 读取指定会话（group:<openid> / c2c:<openid>）的归档记录，支持按月份过滤、倒序/升序、分页。
  * 新结构下按月份可直接定位单个文件，无需全库扫描。
  *  - order 默认 "desc"：最新记录在前（右栏时间倒序展示）；
@@ -762,37 +675,3 @@ export async function removeArchiveChat(opts: { bot?: string; chat?: string; mon
   return { removed, filesDeleted };
 }
 
-/** 删除某天的归档记录（跨所有会话；按机器人过滤；bot 为空清空全天）。 */
-export async function removeArchiveDay(opts: { day?: string; bot?: string } = {}): Promise<{ removed: number; fileDeleted: boolean }> {
-  await ensureMigration();
-  const day = typeof opts.day === "string" ? opts.day : "";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("日期格式应为 YYYY-MM-DD");
-  const bot = typeof opts.bot === "string" ? opts.bot : "";
-  const files = (await listMonthFiles()).filter((f) => f.month === day.slice(0, 7));
-  let removed = 0;
-  let fileDeleted = false;
-  const mediaCandidates = new Set<string>();
-  for (const file of files) {
-    const lines = await readLines(file.path);
-    if (lines.length === 0) continue;
-    const kept: string[] = [];
-    for (const line of lines) {
-      const record = safeParseRecord(line);
-      const isDay = !!record && typeof record.ts === "string" && record.ts.slice(0, 10) === day;
-      if (isDay && recordMatchesBot(record, bot)) {
-        removed += 1;
-        for (const m of mediaFilesOf(record)) mediaCandidates.add(`${m.kind}:${m.file}`);
-      } else {
-        kept.push(line);
-      }
-    }
-    if (kept.length === 0) {
-      await rm(file.path, { force: true });
-      fileDeleted = true;
-    } else if (kept.length !== lines.length) {
-      await writeFile(file.path, `${kept.join("\n")}\n`, "utf8");
-    }
-  }
-  await cleanupOrphanMedia(mediaCandidates);
-  return { removed, fileDeleted };
-}

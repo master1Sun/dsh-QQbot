@@ -129,6 +129,8 @@ export interface BotState {
     counters: BotCounters;
     /** 按天收到消息数（上海日期 YYYY-MM-DD → 条数），与 counters.received 同步累加。 */
     dailyReceived: Record<string, number>;
+    /** 按小时收到消息数（上海时间 YYYY-MM-DDTHH → 条数），供运营总览 24 小时曲线使用。 */
+    hourlyReceived: Record<string, number>;
 }
 /** QQ 事件信封（WebSocket 接收源组装，与官方 webhook 推送体同构）。 */
 export interface QqEnvelope {

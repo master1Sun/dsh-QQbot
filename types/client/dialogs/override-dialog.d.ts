@@ -23,6 +23,8 @@ export declare function OverrideDialog(props: {
     rpcCall: RpcCall;
     /** 当前详情机器人（归档候选按机器人过滤）。 */
     appId: string;
+    /** 内嵌到设置页右侧内容区（不显示遮罩）。 */
+    embedded?: boolean;
     onClose: () => void;
     /** 保存：next 为整份 groupOverrides（空覆盖=删除该群键）；返回结果供弹窗决定是否关闭。 */
     onSave: (next: Record<string, Record<string, unknown>>, openid: string) => Promise<OverrideSaveResult> | OverrideSaveResult;
