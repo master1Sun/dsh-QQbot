@@ -329,7 +329,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
 export const GROUP_OVERRIDE_FIELDS: readonly string[] = [
   "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
   "atContextMessages", "replyChunkChars", "maxRepliesPerMessage",
-  "markdownReply", "memoryEnabled", "bannedWords",
+  "markdownReply", "memoryEnabled", "bannedWords", "autoReplies",
 ];
 
 /** 校验问题的分类，渲染层据此生成中英提示。 */
