@@ -16,10 +16,14 @@
  */
 import * as React from "react";
 import type { CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { fmt, h, t } from "./i18n/index.js";
 import type { RpcCall } from "./types.js";
 import { TextInput, TextArea, confirmDlg, editRow, errText, formatTime, val } from "./ui.js";
-import { OpenIdPicker, useArchiveChats } from "./id-picker.js";
+import { CronInput } from "./cron-picker.js";
+import { OpenIdPicker, useArchiveChats, type ChatOption } from "./id-picker.js";
+import { useGroupInfos } from "./group-info.js";
+import { useGroupJoinTimes } from "./group-join.js";
 import { isEnglish, useLocale } from "./i18n/index.js";
 import { isValidCron, nextCronRun, tzOffsetMs, wallToEpoch } from "../shared/cron.js";
 import { runAsBackgroundTask } from "./workbench/bg-tasks.js";
@@ -165,17 +169,23 @@ function parseEnvText(text: string): Record<string, string> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-/** 分区容器：标题 + 说明 + 内容，提供视觉层次。 */
-function section(title: string, desc: string, children: any) {  return h(
-    "section",
-    { className: "qbot-schedSection" },
+/** 分区容器：左侧竖向步骤条 + 右侧卡片（标题 + 说明 + 内容）。 */
+function section(title: string, desc: string, children: any) {
+  return h(
+    "div",
+    { className: "qbot-schedStep" },
+    h("span", { className: "qbot-schedStepRail", "aria-hidden": "true" }),
     h(
-      "header",
-      { className: "qbot-schedSectionHead" },
-      h("span", { className: "qbot-schedSectionTitle" }, title),
-      h("span", { className: "qbot-schedSectionDesc" }, desc),
+      "section",
+      { className: "qbot-schedSection" },
+      h(
+        "header",
+        { className: "qbot-schedSectionHead" },
+        h("span", { className: "qbot-schedSectionTitle" }, title),
+        h("span", { className: "qbot-schedSectionDesc" }, desc),
+      ),
+      h("div", { className: "qbot-schedSectionBody" }, children),
     ),
-    h("div", { className: "qbot-schedSectionBody" }, children),
   );
 }
 
@@ -270,6 +280,10 @@ export function ScheduleManager(props: {
   const [scheduleRemoving, setScheduleRemoving] = React.useState("");
   const [scheduleToggling, setScheduleToggling] = React.useState("");
   const [scheduleTesting, setScheduleTesting] = React.useState("");
+  /** 卡片「更多操作」三点菜单：仅一个展开，存 task id + fixed 定位坐标。 */
+  const [opsMenu, setOpsMenu] = React.useState<{
+    id: string; left: number; top: number; placement: "bottom" | "top";
+  } | null>(null);
   /** 「查看」详情：非 null 时列表区被替换为该任务的执行逻辑流程图。 */
   const [scheduleViewing, setScheduleViewing] = React.useState<Record<string, any> | null>(null);
   const [schedNotice, setSchedNotice] = React.useState<{ ok: boolean; text: string } | null>(null);
@@ -277,8 +291,54 @@ export function ScheduleManager(props: {
   const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
   /** 失败原因展开态：任务 id → 是否展开完整报错（默认收起到 3 行）。 */
   const [expandedErrors, setExpandedErrors] = React.useState<Record<string, boolean>>({});
+  /** 任务内容弹窗：非 null 时展示该任务完整内容（点「展开全文」打开）。 */
+  const [viewingContent, setViewingContent] = React.useState<Record<string, any> | null>(null);
+  /** 列表视图：按群分组 / 按时间平铺；默认按群分组。 */
+  const [schedView, setSchedView] = React.useState<"group" | "time">("group");
+  /** 列表内的即时搜索词（匹配任务内容 / 群名 / openid）。 */
+  const [schedQuery, setSchedQuery] = React.useState("");
+  /** 跨群复制弹窗：源任务；非 null 时渲染弹窗。 */
+  const [copySource, setCopySource] = React.useState<Record<string, any> | null>(null);
+  /** 复制弹窗：已勾选的目标群 openid 集合。 */
+  const [copyTargets, setCopyTargets] = React.useState<string[]>([]);
+  /** 复制弹窗：群名过滤词。 */
+  const [copyQuery, setCopyQuery] = React.useState("");
+  /** 复制弹窗：提交中（防重复点击）。 */
+  const [copying, setCopying] = React.useState(false);
+  const opsMenuRef = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    if (!opsMenu) return;
+    const onDoc = (ev: any) => {
+      const target = ev.target as Node;
+      if (opsMenuRef.current?.contains(target)) return;
+      setOpsMenu(null);
+    };
+    const onKey = (ev: any) => { if (ev.key === "Escape") setOpsMenu(null); };
+    const onScroll = () => setOpsMenu(null);
+    document.addEventListener("pointerdown", onDoc, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("pointerdown", onDoc, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [opsMenu]);
   // 归档会话聚合：为「接收方 openid」提供 id+名称下拉候选（挂载即拉取当前机器人）。
   const archiveChats = useArchiveChats(rpcCall, detailAppId);
+  // 群资料共享缓存：为列表分组头 / 复制弹窗提供真实群名（与归档弹窗、选择器共用，避免重复打接口）。
+  // 覆盖「已有任务的群」+「归档里的群」，两者去重；复制弹窗才能列出本机可见的全部群。
+  const groupIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const e of scheduleModal.items) if (e.scope === "group" && e.openid) ids.add(String(e.openid));
+    for (const c of archiveChats.chats) if (c.scope === "group" && c.openid) ids.add(c.openid);
+    return [...ids];
+  }, [scheduleModal.items, archiveChats.chats]);
+  const groupInfoMap = useGroupInfos(rpcCall, detailAppId, groupIds);
+  // 入群时间：供按群分组稳定排序（越早入群越靠上），与群资料共用同一批 group id。
+  const joinTimes = useGroupJoinTimes(rpcCall, detailAppId, groupIds);
   // cron 预览同时记录 ok：样式判定不能依赖中文前缀（英文下前缀会变成 "Next run:"）。
   const [cronPreview, setCronPreview] = React.useState<{ ok: boolean; text: string } | null>(null);
 
@@ -520,8 +580,8 @@ export function ScheduleManager(props: {
             ...(String(e.parsePrompt ?? "").trim() ? { parsePrompt: String(e.parsePrompt).trim() } : {}),
           }
         : { content: String(e.content ?? "").trim() }),
-      // @全体成员：仅群聊 text 任务携带（宿主侧会再校验 scope/mode）。
-      ...(e.mode === "text" && e.scope === "group" ? { atEveryone: e.atEveryone === true } : {}),
+      // @全体成员：群聊的 text / ai / tool 三种模式都携带（宿主侧会再校验 scope）。
+      ...(e.scope === "group" ? { atEveryone: e.atEveryone === true } : {}),
       // 任务契约：ai / tool 模式通用（text 是固定句子直发，无需分诊）。
       ...(e.mode === "ai" || e.mode === "tool"
         ? {
@@ -546,6 +606,94 @@ export function ScheduleManager(props: {
       },
       String(e.content ?? "").trim().slice(0, 60) || undefined,
     );
+  };
+
+  /** 打开跨群复制弹窗：目标群候选来自归档会话（群聊），默认排除源群。 */
+  const openCopyDialog = (source: Record<string, any>) => {
+    setCopySource(source);
+    setCopyTargets([]);
+    setCopyQuery("");
+  };
+  const closeCopyDialog = () => {
+    setCopySource(null);
+    setCopyTargets([]);
+    setCopyQuery("");
+    setCopying(false);
+  };
+  const toggleCopyTarget = (openid: string) => {
+    setCopyTargets((prev) => (prev.includes(openid) ? prev.filter((x) => x !== openid) : [...prev, openid]));
+  };
+
+  /**
+   * 从已有任务构造 schedule.add 的 payload（只带配置，不带运行状态）。
+   * 与 saveScheduleEdit 的 payload 形状保持一致；目标群 openid 由调用方替换，appId 沿用源任务归属。
+   */
+  const copyEntryToPayload = (e: Record<string, any>, targetOpenid: string): Record<string, unknown> => {
+    const tz = String(e.tz || DEFAULT_TZ) || DEFAULT_TZ;
+    const payload: Record<string, unknown> = {
+      scope: e.scope === "c2c" ? "c2c" : "group",
+      openid: targetOpenid,
+      type: e.type,
+      ...(e.type === "daily" ? { time: String(e.time ?? "") } : {}),
+      ...(e.type === "interval" ? { minutes: Number(e.minutes) } : {}),
+      ...(e.type === "cron" ? { cron: String(e.cron ?? ""), tz } : {}),
+      ...(e.type === "at" ? { at: String(e.at ?? ""), tz } : {}),
+      ...(Array.isArray(e.weekdays) && e.weekdays.length ? { weekdays: e.weekdays } : {}),
+      mode: e.mode,
+      ...(e.mode === "tool"
+        ? {
+            // 已有生成好的命令就只带命令（复制后立即可用，不必重新生成）；
+            // 只有描述词、命令还没回填时才带 genPrompt，让宿主后台再生成一次。
+            ...(typeof e.command === "string" && e.command.trim()
+              ? { command: e.command }
+              : typeof e.genPrompt === "string" && e.genPrompt
+                ? { genPrompt: e.genPrompt }
+                : {}),
+            ...(typeof e.cwd === "string" && e.cwd ? { cwd: e.cwd } : {}),
+            ...(Number(e.timeoutMs) > 0 ? { timeoutMs: Number(e.timeoutMs) } : {}),
+            ...(e.env && typeof e.env === "object" ? { env: e.env } : {}),
+            resultMode: e.resultMode === "ai" ? "ai" : "raw",
+            gate: e.gate === "nonempty" || e.gate === "changed" ? e.gate : "always",
+            ...(typeof e.parsePrompt === "string" && e.parsePrompt ? { parsePrompt: e.parsePrompt } : {}),
+            ...(typeof e.tool === "string" && e.tool ? { tool: e.tool } : {}),
+            ...(e.args && typeof e.args === "object" ? { args: e.args } : {}),
+          }
+        : { content: String(e.content ?? "") }),
+      ...(e.scope === "group" ? { atEveryone: e.atEveryone === true } : {}),
+      ...(e.mode === "ai" || e.mode === "tool"
+        ? {
+            ...(typeof e.goal === "string" && e.goal ? { goal: e.goal } : {}),
+            ...(typeof e.notifyWhen === "string" && e.notifyWhen ? { notifyWhen: e.notifyWhen } : {}),
+            verify: e.verify === true,
+          }
+        : {}),
+      ...(e.appId ? { appId: e.appId } : detailAppId ? { appId: detailAppId } : {}),
+    };
+    return payload;
+  };
+
+  /** 确认复制：逐个目标群调用 schedule.add（新建，不带 id）；运行状态/历史不复制。 */
+  const confirmCopy = async () => {
+    const src = copySource;
+    if (!src || copyTargets.length === 0 || copying) return;
+    setCopying(true);
+    let ok = 0;
+    let fail = 0;
+    for (const targetOpenid of copyTargets) {
+      try {
+        const res = await rpcCall("schedule.add", copyEntryToPayload(src, targetOpenid));
+        if (res.ok) ok += 1;
+        else fail += 1;
+      } catch {
+        fail += 1;
+      }
+    }
+    setCopying(false);
+    closeCopyDialog();
+    await loadSchedules(scheduleModal?.botScope ?? "current");
+    if (ok > 0 && fail > 0) notify(false, fmt("sched.copyPartial", ok, fail));
+    else if (ok > 0) notify(true, fmt("sched.copyDone", ok));
+    else if (fail > 0) notify(false, t("sched.copyFailed"));
   };
 
   const removeSchedule = async (id: string) => {
@@ -646,13 +794,22 @@ export function ScheduleManager(props: {
 
   const ed = scheduleModal.editing;
 
-  /** 归档候选反查展示名：单聊=昵称；群聊平台不下发群名，括号里是「最近发言成员」提示而非 id 归属。 */
-  const chatLabel = (openid: string): string => {
-    const short = `${openid.slice(0, 16)}${openid.length > 16 ? "…" : ""}`;
+  /** openid 短码（无资料时的回退展示）。 */
+  const shortId = (openid: string): string => `${openid.slice(0, 16)}${openid.length > 16 ? "…" : ""}`;
+  /** 群聊展示名：优先官方接口返回的真实群名，未开通/失败时回退「短码 + 最近发言成员」提示。 */
+  const groupName = (openid: string): string => {
+    const real = groupInfoMap[openid]?.group_name;
+    if (real) return String(real);
+    const hit = archiveChats.chats.find((c) => c.openid === openid && c.scope === "group");
+    return hit?.lastSenderName ? fmt("idpick.memberSuffix", shortId(openid), hit.lastSenderName) : shortId(openid);
+  };
+  /** 归档候选反查展示名：单聊=昵称；群聊=真实群名（失败回退最近发言成员提示）。 */
+  const chatLabel = (openid: string, scope?: string): string => {
+    if (scope === "group") return groupName(openid);
     const hit = archiveChats.chats.find((c) => c.openid === openid);
     const name = hit ? (hit.scope === "c2c" ? hit.name : hit.lastSenderName) : "";
-    if (!name) return short;
-    return hit && hit.scope === "group" ? fmt("idpick.memberSuffix", short, name) : `${short}（${name}）`;
+    if (!name) return shortId(openid);
+    return hit && hit.scope === "group" ? fmt("idpick.memberSuffix", shortId(openid), name) : `${shortId(openid)}（${name}）`;
   };
 
   const summarizeType = (e: Record<string, any>): string => {
@@ -674,6 +831,109 @@ export function ScheduleManager(props: {
     if (isEnglish()) return list.map((w) => WEEKDAYS.find((x) => x.v === w)?.en ?? String(w)).join(", ");
     return fmt("sched.form.weekdayPrefix", list.map((w) => WEEKDAYS.find((x) => x.v === w)?.label ?? String(w)).join("、"));
   };
+
+  // ── 列表重排：时间列 / 概览 / 按群分组 / 搜索 ──────────────────────────────
+
+  /** 卡片左列的大字：触发时刻（daily 的 HH:mm / interval 的「N分」/ cron 的表达式 / at 的时间）。 */
+  const triggerBig = (e: Record<string, any>): string => {
+    if (e.type === "daily") return String(e.time ?? "--:--");
+    if (e.type === "interval") {
+      const m = Number(e.minutes ?? 0);
+      return m >= 60 && m % 60 === 0 ? fmt("sched.form.everyHours", m / 60) : m >= 1440 ? t("sched.form.every24h") : fmt("sched.form.everyMinutes", m);
+    }
+    if (e.type === "cron") return String(e.cron ?? "--");
+    if (e.type === "at" && e.at) {
+      const d = new Date(String(e.at));
+      if (!Number.isNaN(d.getTime())) {
+        const p = (n: number) => String(n).padStart(2, "0");
+        return `${p(d.getHours())}:${p(d.getMinutes())}`;
+      }
+    }
+    return "--:--";
+  };
+  /** 卡片左列的类型徽标：每天 / 工作日 / 间隔 / cron / 一次性。 */
+  const triggerKind = (e: Record<string, any>): string => {
+    if (e.type === "daily") return Array.isArray(e.weekdays) && e.weekdays.length ? weekdayText(e.weekdays as number[]) : t("sched.form.dailyShort");
+    if (e.type === "interval") return t("sched.form.interval");
+    if (e.type === "cron") return "cron";
+    return t("sched.form.at");
+  };
+
+  /** 概览统计：总数 / 启用中 / 今日待发 / 需关注（失败或生成出错）。 */
+  const overview = (() => {
+    const items = scheduleModal.items;
+    const enabled = items.filter((e: any) => e.enabled !== false).length;
+    const attention = items.filter((e: any) => e.lastError && String(e.genStatus ?? "") !== "pending").length;
+    const now = new Date();
+    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const dayEnd = dayStart + 86400000;
+    const today = items.filter((e: any) => {
+      if (e.enabled === false || !e.nextRunAt) return false;
+      const ts = new Date(String(e.nextRunAt)).getTime();
+      return Number.isFinite(ts) && ts >= dayStart && ts < dayEnd;
+    }).length;
+    return { total: items.length, enabled, today, attention };
+  })();
+
+  /** 搜索过滤：任务内容 / 命令 / 群名 / openid 命中（小写包含）。 */
+  const searchHit = (e: Record<string, any>, q: string): boolean => {
+    if (!q) return true;
+    const body = String(e.mode === "tool" ? (e.command ?? e.content ?? "") : (e.content ?? "")).toLowerCase();
+    const scope = e.scope === "group" ? "group" : "c2c";
+    const label = chatLabel(String(e.openid ?? ""), scope).toLowerCase();
+    return body.includes(q) || label.includes(q) || String(e.openid ?? "").toLowerCase().includes(q);
+  };
+  const query = schedQuery.trim().toLowerCase();
+  const visibleItems = scheduleModal.items.filter((e: any) => searchHit(e, query));
+
+  /**
+   * 按会话分组：每个 (scope, openid) 一组，标题用真实群名 / 单聊昵称。
+   * 之前只按 scope 分两大类，导致同类中所有群的任务平铺混在一起。
+   */
+  type SchedChatGroup = { key: string; scope: "group" | "c2c"; openid: string; title: string; rows: Array<Record<string, any>> };
+  const groupedByChat = React.useMemo<SchedChatGroup[]>(() => {
+    const map = new Map<string, SchedChatGroup>();
+    for (const e of visibleItems) {
+      const scope: "group" | "c2c" = e.scope === "c2c" ? "c2c" : "group";
+      const openid = String(e.openid ?? "");
+      const key = `${scope}:${openid}`;
+      let g = map.get(key);
+      if (!g) {
+        g = { key, scope, openid, title: chatLabel(openid, scope), rows: [] };
+        map.set(key, g);
+      }
+      g.rows.push(e);
+    }
+    // 排序固定：群聊在前、单聊在后；群聊之间按「机器人入群时间」升序（越早越靠上）。
+    // 入群时间是固定值，不随任务数 / 下次运行时间变化，因此分组位置稳定不跳变。
+    // 无入群时间（接口失败 / 白名单未开）按 openid 兜底排在有数据的群之后，保证确定性。
+    const joinTs = (g: SchedChatGroup): number => {
+      const raw = joinTimes[g.openid];
+      if (!raw) return Number.MAX_SAFE_INTEGER;
+      const t = new Date(raw).getTime();
+      return Number.isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
+    };
+    return [...map.values()].sort((a, b) => {
+      if (a.scope !== b.scope) return a.scope === "group" ? -1 : 1;
+      const ta = joinTs(a);
+      const tb = joinTs(b);
+      if (ta !== tb) return ta - tb;
+      return a.openid.localeCompare(b.openid);
+    });
+    // chatLabel 依赖 groupInfoMap / archiveChats，排序依赖 joinTimes，均需重算。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleItems, groupInfoMap, archiveChats.chats, joinTimes, isEnglish()]);
+
+  /** 时间视图：全部任务按 nextRunAt 升序平铺（无下次时间排末尾）。 */
+  const timelineItems = React.useMemo(
+    () =>
+      [...visibleItems].sort((a: any, b: any) => {
+        const ta = a.nextRunAt ? new Date(String(a.nextRunAt)).getTime() : Number.MAX_SAFE_INTEGER;
+        const tb = b.nextRunAt ? new Date(String(b.nextRunAt)).getTime() : Number.MAX_SAFE_INTEGER;
+        return ta - tb;
+      }),
+    [visibleItems],
+  );
 
   /** 时区下拉：本机时区置顶 + 常用时区。
    *  只提供候选项，不提供手动输入（手输 IANA 名称极易写错且无法校验）。 */
@@ -812,12 +1072,11 @@ export function ScheduleManager(props: {
         editRow(
           t("sched.form.cron"),
           t("sched.form.cronHint"),
-          TextInput({
-            className: "qbot-input qbot-mono",
+          h(CronInput, {
             value: String(e.cron ?? ""),
             placeholder: "0 9 * * 1-5",
-            onChange: (ev: any) => setEditField("cron", ev.target.value),
-            "aria-label": t("sched.form.cron"),
+            onChange: (v: string) => setEditField("cron", v),
+            ariaLabel: t("sched.form.cron"),
           }),
         ),
         tzRow(e),
@@ -1071,32 +1330,38 @@ export function ScheduleManager(props: {
         "aria-label": t("sched.content"),
       }),
     );
-    // 只有群聊 text 任务真正支持 @全体成员（ai/tool 发不出该标记），所以只在这里显示勾选框。
-    if (e.mode === "text") {
-      if (e.scope !== "group") return contentRow;
-      const atEveryoneRow = editRow(
-        t("sched.form.atEveryone"),
-        t("sched.form.atEveryoneHint"),
+    // 群聊的 text / ai / tool 三种执行方式都支持 @全体成员：标记在最终投递时注入，
+    // 不写进 prompt 或命令输出，因此对 AI 任务与脚本任务同样有效。
+    const atEveryoneRow = e.scope !== "group" ? null : editRow(
+      t("sched.form.atEveryone"),
+      t("sched.form.atEveryoneHint"),
+      h(
+        "div",
+        { className: "qbot-checkRow" },
+        h("input", {
+          type: "checkbox",
+          className: "qbot-checkbox",
+          checked: e.atEveryone === true,
+          onChange: (ev: any) => setEditField("atEveryone", ev.target.checked),
+          "aria-label": t("sched.form.atEveryone"),
+        }),
         h(
-          "div",
-          { className: "qbot-checkRow" },
-          h("input", {
-            type: "checkbox",
-            className: "qbot-checkbox",
-            checked: e.atEveryone === true,
-            onChange: (ev: any) => setEditField("atEveryone", ev.target.checked),
-            "aria-label": t("sched.form.atEveryone"),
-          }),
-          h(
-            "span",
-            { className: "qbot-checkText" },
-            e.atEveryone === true ? t("sched.form.atEveryoneOn") : t("sched.form.atEveryoneOff"),
-          ),
+          "span",
+          { className: "qbot-checkText" },
+          e.atEveryone === true ? t("sched.form.atEveryoneOn") : t("sched.form.atEveryoneOff"),
         ),
-      );
+      ),
+    );
+    if (e.mode === "text") {
       return h("div", { className: "qbot-schedFieldCol" }, contentRow, atEveryoneRow);
     }
-    return h("div", { className: "qbot-schedFieldCol" }, contentRow, advancedBlock(contractFields(e), t("sched.form.advancedMore")));
+    return h(
+      "div",
+      { className: "qbot-schedFieldCol" },
+      contentRow,
+      atEveryoneRow,
+      advancedBlock(contractFields(e), t("sched.form.advancedMore")),
+    );
   };
 
   // ── 「查看」详情：把执行链路渲染成纵向流程图 ─────────────────────────────
@@ -1145,7 +1410,7 @@ export function ScheduleManager(props: {
     }
 
     join();
-    nodes.push(flowNode("recipient", t("sched.flow.recipient"), `${e.scope === "group" ? t("sched.form.scopeGroup") : t("sched.form.scopeDm")} · ${chatLabel(String(e.openid ?? ""))}`));
+    nodes.push(flowNode("recipient", t("sched.flow.recipient"), `${e.scope === "group" ? t("sched.form.scopeGroup") : t("sched.form.scopeDm")} · ${chatLabel(String(e.openid ?? ""), e.scope)}`));
 
     join();
     const content = String(e.content ?? e.goal ?? "").trim();
@@ -1211,9 +1476,6 @@ export function ScheduleManager(props: {
     },
     t("sched.addNew"),
   );
-  const firstScope = (["group", "c2c"] as const).find((scope) =>
-    scheduleModal.items.some((item: any) => item.scope === scope),
-  );
   // 高级选项：时区（interval 用不上）、星期过滤——折叠起来，主表单只留三件事。
   const advancedRows: any[] = [];
   if (ed) {
@@ -1221,7 +1483,403 @@ export function ScheduleManager(props: {
       advancedRows.push(editRow(t("sched.form.weekdayFilter"), t("sched.form.weekdayHint"), weekdayPicker(ed.weekdays)));
     }
   }
+
+  /** 单张任务卡：左列触发时刻 + 中部内容/元信息 + 右侧操作区（含跨群复制）。 */
+  /** 任务内容文本（列表卡片与内容弹窗共用同一套取值逻辑）。 */
+  const taskContentText = (e: Record<string, any>): string =>
+    e.mode === "tool" && e.genStatus === "pending"
+      ? fmt("sched.aiGenerating", String(e.genPrompt ?? ""))
+      : e.mode === "tool"
+        ? String(e.command ?? e.content ?? "")
+        : String(e.content ?? "");
+
+  const renderTaskRow = (e: Record<string, any>) => {
+    const failed = Boolean(e.lastError && String(e.genStatus ?? "") !== "pending");
+    const contentText = taskContentText(e);
+    const contentKey = String(e.id);
+    // 超过 4 行（按换行估算）才显示展开按钮，短内容不出现多余交互。
+    const contentLong = contentText.split("\n").length > 4 || contentText.length > 220;
+    return h(
+      "div",
+      { key: contentKey, className: `qbot-schedCard${e.enabled === false ? " is-disabled" : ""}${failed ? " is-failed" : ""}` },
+      // 顶部：触发时刻 + 类型徽标 + 状态徽标
+      h(
+        "div",
+        { className: "qbot-schedCardHead" },
+        h(
+          "div",
+          { className: "qbot-schedWhen" },
+          h("span", { className: "qbot-schedWhenBig", "data-type": String(e.type), title: summarizeType(e) }, triggerBig(e)),
+          h("span", { className: "qbot-schedWhenKind", "data-type": String(e.type) }, triggerKind(e)),
+        ),
+        h(
+          "div",
+          { className: "qbot-schedTop" },
+          e.enabled === false ? h("span", { className: "qbot-chip qbot-chipOff" }, t("sched.disabled")) : null,
+          failed ? h("span", { className: "qbot-chip qbot-chipError" }, t("common.runFailed")) : null,
+          e.genStatus === "pending" ? h("span", { className: "qbot-chip is-active" }, t("sched.scriptGenerating")) : null,
+        ),
+      ),
+      // 中部：内容 + 元信息
+      h(
+        "div",
+        { className: "qbot-schedCardMain" },
+        h(
+          "div",
+          { className: `qbot-schedContent${contentLong ? " is-clamped" : ""}`, title: contentLong ? t("sched.contentToggle") : undefined },
+          contentText,
+        ),
+        contentLong
+          ? h(
+              "button",
+              {
+                className: "qbot-schedContentToggle",
+                type: "button",
+                onClick: () => setViewingContent(e),
+              },
+              t("sched.expandContent"),
+            )
+          : null,
+        h(
+          "div",
+          { className: "qbot-schedMeta" },
+          // 群聊/单聊归属：按群分组视图里标题已显示群名，这里仍保留便于时间视图辨认。
+          h("span", { className: "qbot-schedMetaChat" }, `${t(e.scope === "group" ? "sched.form.scopeGroup" : "idpick.user")} ${chatLabel(String(e.openid ?? ""), e.scope)}`),
+          h("span", { className: "qbot-schedMetaSource" }, e.createdBy === "settings" ? t("sched.sourceSettings") : e.createdBy === "ai" ? t("sched.sourceAi") : t("sched.sourceCommand")),
+          h(
+            "span",
+            null,
+            e.enabled === false
+              ? t("sched.disabledNoRun")
+              : e.genStatus === "pending"
+                ? t("sched.scriptReadyHint")
+                : fmt("sched.next", e.nextRunAt ? formatTime(e.nextRunAt) : t("sched.noNextRun")),
+          ),
+          e.genStatus === "pending"
+            ? h("div", { className: "qbot-schedGenNotice" },
+                h("div", { className: "qbot-schedGenBar", role: "progressbar", "aria-label": t("sched.scriptReadyHint") }, h("span")),
+                h("span", null, t("sched.scriptGeneratingHint")))
+            : null,
+          failed
+            ? h(
+                "div",
+                {
+                  className: `qbot-schedError${expandedErrors[String(e.id)] ? " is-expanded" : ""}`,
+                  title: String(e.lastError),
+                  role: "button",
+                  tabIndex: 0,
+                  "aria-expanded": expandedErrors[String(e.id)] === true,
+                  onClick: () => setExpandedErrors((prev) => ({ ...prev, [String(e.id)]: !prev[String(e.id)] })),
+                  onKeyDown: (ev: any) => {
+                    if (ev.key === "Enter" || ev.key === " ") {
+                      ev.preventDefault();
+                      setExpandedErrors((prev) => ({ ...prev, [String(e.id)]: !prev[String(e.id)] }));
+                    }
+                  },
+                },
+                String(e.lastError),
+              )
+            : null,
+          e.lastSkipAt
+            ? h("span", null, t("sched.lastSkippedPrefix"), formatTime(e.lastSkipAt), "）：", String(e.lastSkipReason ?? t("sched.nothingToSend")))
+            : null,
+        ),
+      ),
+      // 右侧操作区：查看/编辑外露，其余进三点菜单（测试、复制、禁用、删除）。
+      h(
+        "div",
+        { className: "qbot-schedOps" },
+        h("button", { className: "qbot-btn qbot-schedView", type: "button", onClick: () => setScheduleViewing(e) }, t("sched.view")),
+        h("button", { className: "qbot-btn qbot-schedEdit", type: "button", onClick: () => openScheduleEdit(e) }, t("common.edit")),
+        h(
+          "button",
+          {
+            className: `qbot-schedMoreBtn${opsMenu?.id === String(e.id) ? " is-on" : ""}`,
+            type: "button",
+            "aria-label": t("sched.moreActions"),
+            "aria-haspopup": "menu",
+            "aria-expanded": opsMenu?.id === String(e.id),
+            title: t("sched.moreActions"),
+            onClick: (ev: any) => {
+              if (opsMenu?.id === String(e.id)) { setOpsMenu(null); return; }
+              const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+              const MENU_H = 168;
+              const spaceBelow = window.innerHeight - r.bottom;
+              const placement = spaceBelow < MENU_H && r.top > spaceBelow ? "top" : "bottom";
+              setOpsMenu({ id: String(e.id), left: r.right, top: placement === "bottom" ? r.bottom + 4 : r.top - 4, placement });
+            },
+          },
+          h("span", { "aria-hidden": "true" }, "⋮"),
+        ),
+      ),
+    );
+  };
+
+  /** 概览统计条：四个数字卡片，一眼掌握任务规模与健康度。 */
+  const renderOverview = () =>
+    h(
+      "div",
+      { className: "qbot-schedOverview" },
+      ...([
+        { key: "total", label: t("sched.overviewTotal"), value: overview.total, tone: "" },
+        { key: "enabled", label: t("sched.overviewEnabled"), value: overview.enabled, tone: "is-ok" },
+        { key: "today", label: t("sched.overviewToday"), value: overview.today, tone: "is-info" },
+        { key: "attention", label: t("sched.overviewAttention"), value: overview.attention, tone: overview.attention > 0 ? "is-warn" : "" },
+      ] as const).map((s) =>
+        h("div", { key: s.key, className: `qbot-schedStat${s.tone ? ` ${s.tone}` : ""}` },
+          h("span", { className: "qbot-schedStatLabel" }, s.label),
+          h("span", { className: "qbot-schedStatValue" }, String(s.value)),
+        ),
+      ),
+    );
+
+  /** 搜索框 + 视图切换（按群分组 / 按时间）。 */
+  const renderToolbar = () =>
+    h(
+      "div",
+      { className: "qbot-schedFilterBar" },
+      h("input", {
+        className: "qbot-schedSearch",
+        type: "search",
+        value: schedQuery,
+        placeholder: t("sched.searchTasks"),
+        "aria-label": t("sched.searchTasks"),
+        onChange: (ev: any) => setSchedQuery(String(ev.target.value ?? "")),
+      }),
+      h(
+        "div",
+        { className: "qbot-schedViewSeg", role: "group", "aria-label": t("sched.viewGrouped") },
+        h("button", {
+          type: "button",
+          className: `qbot-segBtn${schedView === "group" ? " is-on" : ""}`,
+          "aria-pressed": schedView === "group",
+          onClick: () => setSchedView("group"),
+        }, t("sched.viewGrouped")),
+        h("button", {
+          type: "button",
+          className: `qbot-segBtn${schedView === "time" ? " is-on" : ""}`,
+          "aria-pressed": schedView === "time",
+          onClick: () => setSchedView("time"),
+        }, t("sched.viewTimeline")),
+      ),
+    );
+
+  /** 跨群复制弹窗：源任务预览 + 目标群多选（搜索 / 全选 / 清空）。 */
+  const copyDialogCandidates = React.useMemo(() => {
+    const q = copyQuery.trim().toLowerCase();
+    const srcScope = copySource?.scope === "c2c" ? "c2c" : "group";
+    // 候选 = 归档会话 ∪ 已有定时任务的会话（去重）。归档为空时也能从已有任务里挑群复制。
+    const byOpenid = new Map<string, ChatOption>();
+    archiveChats.chats.forEach((c: ChatOption) => {
+      if (c.scope === srcScope) byOpenid.set(c.openid, c);
+    });
+    scheduleModal.items.forEach((it: any) => {
+      const scope = it.scope === "c2c" ? "c2c" : "group";
+      const openid = String(it.openid ?? "");
+      if (scope !== srcScope || !openid || byOpenid.has(openid)) return;
+      byOpenid.set(openid, { scope, openid, name: "", lastSenderName: "", lastTs: "", count: 0 });
+    });
+    return Array.from(byOpenid.values()).filter((c: ChatOption) => {
+      if (!q) return true;
+      const name = c.scope === "group" ? groupName(c.openid) : c.name;
+      return c.openid.toLowerCase().includes(q) || (name || "").toLowerCase().includes(q);
+    });
+  }, [copyQuery, copySource, archiveChats.chats, groupInfoMap, scheduleModal.items]);
+
+  /** 任务内容全文弹窗：点卡片「展开全文」打开，独立展示完整内容 + 元信息。 */
+  const renderContentDialog = () => {
+    if (!viewingContent) return null;
+    const e = viewingContent;
+    return h(
+      "div",
+      {
+        className: "qbot-modalOverlay qbot-schedContentOverlay",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": t("sched.contentDetailTitle"),
+        onMouseDown: (ev: any) => { if (ev.target === ev.currentTarget) setViewingContent(null); },
+      },
+      h(
+        "div",
+        { className: "qbot-modal qbot-schedContentDialog" },
+        h(
+          "div",
+          { className: "qbot-modalHead" },
+          h("div", null,
+            h("strong", null, t("sched.contentDetailTitle")),
+            h("p", null, t("sched.contentDetailSubtitle")),
+          ),
+          h("button", { className: "qbot-modalClose", type: "button", "aria-label": t("common.close"), onClick: () => setViewingContent(null) }, "×"),
+        ),
+        h(
+          "div",
+          { className: "qbot-modalBody qbot-schedContentDialogBody" },
+          h("div", { className: "qbot-schedContentFull" }, taskContentText(e)),
+        ),
+        h(
+          "div",
+          { className: "qbot-modalFoot" },
+          h("span", { className: "qbot-hint" }, `${t(e.scope === "group" ? "sched.form.scopeGroup" : "idpick.user")} ${chatLabel(String(e.openid ?? ""), e.scope)}`),
+          h(
+            "div",
+            { className: "qbot-viewActions" },
+            h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: () => setViewingContent(null) }, t("common.close")),
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** 卡片三点「更多操作」菜单：挂到 body 的 fixed 弹层，避免被卡片 overflow 裁切。 */
+  const renderOpsMenu = () => {
+    if (!opsMenu) return null;
+    const entry = scheduleModal.items.find((it: any) => String(it.id) === opsMenu.id);
+    if (!entry) return null;
+    const close = () => setOpsMenu(null);
+    const style: CSSProperties = {
+      left: opsMenu.left,
+      top: opsMenu.top,
+      ...(opsMenu.placement === "bottom" ? {} : { transform: "translateY(-100%)" }),
+    };
+    const item = (key: string, label: string, onClick: () => void, tone = "") =>
+      h("button", {
+        key, type: "button", role: "menuitem",
+        className: `qbot-schedOpsItem${tone ? ` is-${tone}` : ""}`,
+        onClick: () => { close(); onClick(); },
+      }, label);
+    return createPortal(
+      h(
+        "div",
+        {
+          ref: opsMenuRef,
+          className: `qbot-schedOpsMenu is-${opsMenu.placement}`,
+          role: "menu",
+          style,
+          onMouseDown: (ev: any) => ev.preventDefault(),
+        },
+        item("test", scheduleTesting === String(entry.id) ? t("common.testing") : t("common.test"),
+          () => void runOnceSchedule(String(entry.id))),
+        item("copy", t("sched.copyTask"), () => openCopyDialog(entry)),
+        item("toggle", scheduleToggling === String(entry.id)
+          ? (entry.enabled === false ? t("sched.enabling") : t("sched.disabling"))
+          : (entry.enabled === false ? t("conn.enable") : t("sched.disable")),
+          () => void toggleSchedule(String(entry.id), entry.enabled !== false)),
+        h("div", { className: "qbot-schedOpsSep", role: "separator" }),
+        item("delete", scheduleRemoving === String(entry.id) ? t("sched.removing") : t("common.delete"),
+          () => void removeSchedule(String(entry.id)), "danger"),
+      ),
+      document.body,
+    );
+  };
+
+  const renderCopyDialog = () => {
+    if (!copySource) return null;
+    const srcOpenid = String(copySource.openid ?? "");
+    const srcScope = copySource.scope === "c2c" ? "c2c" : "group";
+    const allSelectable = copyDialogCandidates.filter((c: ChatOption) => c.openid !== srcOpenid).map((c: ChatOption) => c.openid);
+    return h(
+      "div",
+      { className: "qbot-modalOverlay qbot-schedCopyOverlay", role: "dialog", "aria-modal": "true", "aria-label": t("sched.copyTitle"), onMouseDown: (ev: any) => { if (ev.target === ev.currentTarget) closeCopyDialog(); } },
+      h(
+        "div",
+        { className: "qbot-modal qbot-schedCopyDialog" },
+        h(
+          "div",
+          { className: "qbot-modalHead" },
+          h("div", null,
+            h("strong", null, t("sched.copyTitle")),
+            h("div", { className: "qbot-hint" }, t("sched.copySubtitle")),
+          ),
+          h("button", { className: "qbot-btn", type: "button", "aria-label": t("common.close"), onClick: closeCopyDialog }, "×"),
+        ),
+        h(
+          "div",
+          { className: "qbot-modalBody qbot-schedCopyBody" },
+          // 源任务预览
+          h(
+            "div",
+            { className: "qbot-schedCopySource" },
+            h("div", { className: "qbot-schedCopySectionLabel" }, t("sched.copySource")),
+            h(
+              "div",
+              { className: "qbot-schedCopySourceCard" },
+              h("span", { className: "qbot-schedWhenBig" }, triggerBig(copySource)),
+              h("div", { className: "qbot-schedCopySourceInfo" },
+                h("div", { className: "qbot-schedContent is-clamped" }, String(copySource.mode === "tool" ? (copySource.command ?? copySource.content ?? "") : (copySource.content ?? ""))),
+                h("div", { className: "qbot-schedMeta" },
+                  h("span", { className: "qbot-chip c-blue" }, triggerKind(copySource)),
+                  h("span", { className: "qbot-chip" }, chatLabel(srcOpenid, srcScope)),
+                ),
+              ),
+            ),
+            h("div", { className: "qbot-hint qbot-schedCopySummary" }, t("sched.copySummary")),
+          ),
+          // 目标群选择
+          h(
+            "div",
+            { className: "qbot-schedCopyTargets" },
+            h(
+              "div",
+              { className: "qbot-schedCopyTargetsHead" },
+              h("strong", null, t("sched.copySelectTargets")),
+              h("div", { className: "qbot-schedCopyTargetActions" },
+                h("button", { className: "qbot-btn", type: "button", onClick: () => setCopyTargets([...allSelectable]) }, t("sched.copyAll")),
+                h("button", { className: "qbot-btn", type: "button", onClick: () => setCopyTargets([]) }, t("sched.copyNone")),
+              ),
+            ),
+            h("input", {
+              className: "qbot-schedSearch",
+              type: "search",
+              value: copyQuery,
+              placeholder: t("sched.copySearch"),
+              "aria-label": t("sched.copySearch"),
+              onChange: (ev: any) => setCopyQuery(String(ev.target.value ?? "")),
+            }),
+            copyDialogCandidates.length === 0
+              ? h("div", { className: "qbot-modalState" }, t("sched.copyNoGroups"))
+              : h(
+                  "div",
+                  { className: "qbot-schedCopyList qbot-modalListScroll" },
+                  ...copyDialogCandidates.map((c: ChatOption) => {
+                    const isSource = c.openid === srcOpenid;
+                    const checked = copyTargets.includes(c.openid);
+                    return h(
+                      "button",
+                      {
+                        key: c.openid,
+                        type: "button",
+                        className: `qbot-schedCopyRow${checked ? " is-checked" : ""}${isSource ? " is-source" : ""}`,
+                        "aria-pressed": checked,
+                        disabled: isSource,
+                        onClick: () => { if (!isSource) toggleCopyTarget(c.openid); },
+                      },
+                      h("span", { className: "qbot-schedCopyCheck", "aria-hidden": "true" }, checked ? "✓" : ""),
+                      h("span", { className: "qbot-schedGroupAvatar", "data-scope": c.scope, "aria-hidden": "true" }, (c.scope === "group" ? groupName(c.openid) : c.name).slice(0, 1)),
+                      h("span", { className: "qbot-schedCopyRowName" }, c.scope === "group" ? groupName(c.openid) : (c.name || c.openid)),
+                      isSource ? h("span", { className: "qbot-schedCopyTag" }, t("sched.copySourceTag")) : null,
+                    );
+                  }),
+                ),
+          ),
+        ),
+        h(
+          "div",
+          { className: "qbot-modalFoot" },
+          h("span", { className: "qbot-hint" }, fmt("sched.copySelected", copyTargets.length)),
+          h("div", { className: "qbot-viewActions" },
+            h("button", { className: "qbot-btn", type: "button", disabled: copying, onClick: closeCopyDialog }, t("common.cancel")),
+            h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", disabled: copying || copyTargets.length === 0, onClick: () => void confirmCopy() },
+              copying ? t("sched.copying") : t("sched.copyConfirm")),
+          ),
+        ),
+      ),
+    );
+  };
+
   return h(
+    React.Fragment,
+    null,
+    h(
     "div",
     {
       className: `qbot-schedRoot${paneMode ? " is-pane" : ""}`,
@@ -1264,6 +1922,7 @@ export function ScheduleManager(props: {
                             // 直接清空并收起下拉，避免带着错误候选提交。
                             setEditField("openid", "");
                             setEditField("scope", ev.target.value);
+                            if (ev.target.value !== "group") setEditField("atEveryone", false);
                           },
                           "aria-label": t("sched.form.scope"),
                         },
@@ -1438,182 +2097,44 @@ export function ScheduleManager(props: {
                         h("span", null, t("sched.emptyTasks")),
                         addTaskBtn,
                       )
-                  : ([{ scope: "group", title: t("sched.groupTasks") }, { scope: "c2c", title: t("sched.dmTasks") }] as const).map((g) => {
-                      const rows = scheduleModal.items.filter((e: any) => e.scope === g.scope);
-                      if (rows.length === 0) return null;
-                      const collapsed = collapsedGroups[g.scope] === true;
-                      return h(
-                        "div",
-                        { key: g.scope, className: `qbot-schedGroup${collapsed ? " is-collapsed" : ""}` },
-                        h(
-                          "div",
-                          { className: "qbot-schedGroupHead" },
-                          h(
-                            "button",
-                            {
-                              type: "button",
-                              className: "qbot-schedGroupTitle",
-                              "data-scope": g.scope,
-                              "aria-expanded": !collapsed,
-                              title: collapsed ? t("sched.expandGroup") : t("sched.collapseGroup"),
-                              onClick: () =>
-                                setCollapsedGroups((prev) => ({ ...prev, [g.scope]: !collapsed })),
-                            },
-                            h("span", { className: "qbot-schedCaret", "aria-hidden": "true" }),
-                            g.title,
-                            h("span", { className: "qbot-schedCount" }, `${rows.length}`),
-                          ),
-                          // 新建入口只挂第一组，跟组标题同一行，不另占空白行。
-                          g.scope === firstScope ? addTaskBtn : null,
-                        ),
-                        collapsed
-                          ? null
-                          : rows.map((e: any) =>
-                          h(
+                  : h(
+                    "div",
+                    { key: "listBody", className: "qbot-schedListBody" },
+                    renderOverview(),
+                    renderToolbar(),
+                    visibleItems.length === 0
+                      ? h("div", { className: "qbot-modalState" }, t("sched.searchTasks"))
+                      : schedView === "group"
+                      ? groupedByChat.map((g) => {
+                          const collapsed = collapsedGroups[g.key] === true;
+                          return h(
                             "div",
-                            { key: String(e.id), className: `qbot-schedRow${e.enabled === false ? " is-disabled" : ""}${e.lastError && String(e.genStatus ?? "") !== "pending" ? " is-failed" : ""}` },
+                            { key: g.key, className: `qbot-schedGroup${collapsed ? " is-collapsed" : ""}` },
                             h(
                               "div",
-                              { className: "qbot-schedMain" },
+                              { className: "qbot-schedGroupHead" },
                               h(
-                                "div",
-                                { className: "qbot-schedTop" },
-                                e.enabled === false ? h("span", { className: "qbot-chip qbot-chipOff" }, t("sched.disabled")) : null,
-                                h("span", { className: "qbot-chip is-active" }, summarizeType(e)),
-                                Array.isArray(e.weekdays) && e.weekdays.length
-                                  ? h("span", { className: "qbot-chip" }, weekdayText(e.weekdays as number[]))
-                                  : null,
-                                e.lastError && String(e.genStatus ?? "") !== "pending" ? h("span", { className: "qbot-chip qbot-chipError" }, t("common.runFailed")) : null,
+                                "button",
+                                {
+                                  type: "button",
+                                  className: "qbot-schedGroupTitle",
+                                  "data-scope": g.scope,
+                                  "aria-expanded": !collapsed,
+                                  title: collapsed ? t("sched.expandGroup") : t("sched.collapseGroup"),
+                                  onClick: () => setCollapsedGroups((prev) => ({ ...prev, [g.key]: !collapsed })),
+                                },
+                                h("span", { className: "qbot-schedCaret", "aria-hidden": "true" }),
+                                h("span", { className: "qbot-schedGroupAvatar", "data-scope": g.scope, "aria-hidden": "true" }, g.title.slice(0, 1)),
+                                h("span", { className: "qbot-schedGroupName" }, g.title),
+                                h("span", { className: "qbot-schedCount" }, `${g.rows.length}`),
                               ),
-                              h(
-                                "div",
-                                { className: "qbot-schedContent" },
-                                e.mode === "tool" && e.genStatus === "pending"
-                                  ? fmt("sched.aiGenerating", String(e.genPrompt ?? ""))
-                                  : e.mode === "tool"
-                                    ? String(e.command ?? e.content ?? "")
-                                    : String(e.content ?? ""),
-                              ),
-                              h(
-                                "div",
-                                { className: "qbot-schedMeta" },
-                                h(
-                                  "span",
-                                  null,
-                                  `${t(e.scope === "group" ? "sched.form.scopeGroup" : "idpick.user")} ${chatLabel(String(e.openid ?? ""))}`,
-                                ),
-                                h(
-                                  "span",
-                                  null,
-                                  e.createdBy === "settings" ? t("sched.sourceSettings") : e.createdBy === "ai" ? t("sched.sourceAi") : t("sched.sourceCommand"),
-                                ),
-                                h(
-                                  "span",
-                                  null,
-                                  e.enabled === false
-                                    ? t("sched.disabledNoRun")
-                                    : e.genStatus === "pending"
-                                      ? t("sched.scriptReadyHint")
-                                      : fmt("sched.next", e.nextRunAt ? formatTime(e.nextRunAt) : t("sched.noNextRun")),
-                                ),
-
-                                // 生成中：行外提示带（进度条 + 说明），和错误条共用一条视觉通道
-                                e.genStatus === "pending"
-                                  ? h("div", { className: "qbot-schedGenNotice" },
-                                      h("div", { className: "qbot-schedGenBar", role: "progressbar", "aria-label": t("sched.scriptReadyHint") }, h("span")),
-                                      h("span", null, t("sched.scriptGeneratingHint")))
-                                  : null,
-                                // 命令还没回填，别把「未配置命令」当失败甩出来
-                                e.lastError && String(e.genStatus ?? "") !== "pending"
-                                  ? h(
-                                      "div",
-                                      {
-                                        className: `qbot-schedError${expandedErrors[String(e.id)] ? " is-expanded" : ""}`,
-                                        title: String(e.lastError),
-                                        role: "button",
-                                        tabIndex: 0,
-                                        "aria-expanded": expandedErrors[String(e.id)] === true,
-                                        onClick: () =>
-                                          setExpandedErrors((prev) => ({ ...prev, [String(e.id)]: !prev[String(e.id)] })),
-                                        onKeyDown: (ev: any) => {
-                                          if (ev.key === "Enter" || ev.key === " ") {
-                                            ev.preventDefault();
-                                            setExpandedErrors((prev) => ({ ...prev, [String(e.id)]: !prev[String(e.id)] }));
-                                          }
-                                        },
-                                      },
-                                      String(e.lastError),
-                                    )
-                                  : null,
-                                e.lastSkipAt
-                                  ? h(
-                                      "span",
-                                      null,
-                                      t("sched.lastSkippedPrefix"),
-                                      formatTime(e.lastSkipAt),
-                                      "）：",
-                                      String(e.lastSkipReason ?? t("sched.nothingToSend")),
-                                    )
-                                  : null,
-                              ),
+                              g.key === groupedByChat[0]?.key ? addTaskBtn : null,
                             ),
-                            h(
-                              "div",
-                              { className: "qbot-schedOps" },
-                              h(
-                                "button",
-                                {
-                                  className: "qbot-btn qbot-schedView",
-                                  type: "button",
-                                  onClick: () => setScheduleViewing(e),
-                                },
-                                t("sched.view"),
-                              ),
-                              h(
-                                "button",
-                                {
-                                  className: "qbot-btn qbot-schedTest",
-                                  type: "button",
-                                  title: t("sched.testSendHint"),
-                                  disabled: scheduleTesting === String(e.id),
-                                  onClick: () => void runOnceSchedule(String(e.id)),
-                                },
-                                scheduleTesting === String(e.id) ? t("common.testing") : t("common.test"),
-                              ),
-                              h(
-                                "button",
-                                {
-                                  className: `qbot-btn qbot-schedToggle${e.enabled === false ? " is-off" : ""}`,
-                                  type: "button",
-                                  "aria-pressed": e.enabled === false,
-                                  disabled: scheduleToggling === String(e.id),
-                                  onClick: () => void toggleSchedule(String(e.id), e.enabled !== false),
-                                },
-                                scheduleToggling === String(e.id)
-                                  ? e.enabled === false
-                                    ? t("sched.enabling")
-                                    : t("sched.disabling")
-                                  : e.enabled === false
-                                    ? t("conn.enable")
-                                    : t("sched.disable"),
-                              ),
-                              h("button", { className: "qbot-btn qbot-schedEdit", type: "button", onClick: () => openScheduleEdit(e) }, t("common.edit")),
-                              h("span", { className: "qbot-schedDivider", "aria-hidden": "true" }),
-                              h(
-                                "button",
-                                {
-                                  className: "qbot-btn qbot-btnDanger qbot-schedRemove",
-                                  type: "button",
-                                  disabled: scheduleRemoving === String(e.id),
-                                  onClick: () => void removeSchedule(String(e.id)),
-                                },
-                                scheduleRemoving === String(e.id) ? t("sched.removing") : t("common.delete"),
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
+                            collapsed ? null : h("div", { className: "qbot-schedCards" }, ...g.rows.map((e: any) => renderTaskRow(e))),
+                          );
+                        })
+                      : h("div", { className: "qbot-schedCards" }, ...timelineItems.map((e: any) => renderTaskRow(e))),
+                  ),
                 ),
             ],
           ),
@@ -1639,5 +2160,9 @@ export function ScheduleManager(props: {
             ),
           )
         : null,
+    ),
+    renderContentDialog(),
+    renderCopyDialog(),
+    renderOpsMenu(),
   );
 }

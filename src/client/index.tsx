@@ -46,6 +46,7 @@ import {
   val,
 } from "./ui.js";
 import { CSS_TEXT } from "./styles.js";
+import { useGroupInfos } from "./group-info.js";
 import { AddBotView } from "./add-bot-view.js";
 import { ArchiveDialog } from "./dialogs/archive-dialog.js";
 import { ConfigManifestDialog } from "./dialogs/config-manifest-dialog.js";
@@ -54,6 +55,7 @@ import { PlatformTools, type PlatformFocus } from "./dialogs/platform-tools.js";
 import { GuildManager } from "./dialogs/guild-manager-dialog.js";
 import { WorkspacePickerDialog } from "./dialogs/workspace-picker.js";
 import { OverviewPane } from "./views/overview.js";
+import { MemoryManager } from "./views/memory-manager.js";
 import { ScanConnectSection } from "./views/scan-connect.js";
 import { ScheduleManager } from "./schedule-manager.js";
 import { setRpcCall } from "./right-panel/api.js";
@@ -136,6 +138,7 @@ type View =
   | { kind: "add" }
   | { kind: "overview" }
   | { kind: "archive" }
+  | { kind: "memory" }
   | { kind: "schedule" }
   | { kind: "config" }
   | { kind: "override" }
@@ -341,8 +344,12 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     ? form.groupOverrides as Record<string, Record<string, unknown>>
     : {};
 
-  /** 覆盖字段的简短摘要（列表行展示）。 */
-  const overrideSummary = (ov: Record<string, unknown>): string => {
+  /** 按群配置卡片显示真实群名：与定时/归档共用群资料缓存，拉取失败静默回退 openid。 */
+  const overrideIds = React.useMemo(() => Object.keys(groupOverrides), [groupOverrides]);
+  const overrideGroupInfos = useGroupInfos(rpcCall, detailAppId, overrideIds);
+
+  /** 覆盖字段拆成独立 chip 文案（卡片墙展示用）。 */
+  const overrideChips = (ov: Record<string, unknown>): string[] => {
     const parts: string[] = [];
     if (ov.groupFullReply !== undefined) parts.push(fmt("group.summaryFullReply", ov.groupFullReply ? t("sched.form.onShort") : t("sched.form.offShort")));
     if (ov.valueThreshold !== undefined) parts.push(fmt("group.summaryThreshold", String(ov.valueThreshold)));
@@ -354,7 +361,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     if (ov.markdownReply !== undefined) parts.push(fmt("group.summaryMarkdown", ov.markdownReply ? t("sched.form.onShort") : t("sched.form.offShort")));
     if (ov.memoryEnabled !== undefined) parts.push(fmt("group.summaryMemory", ov.memoryEnabled ? t("sched.form.onShort") : t("sched.form.offShort")));
     if (Array.isArray(ov.bannedWords) && ov.bannedWords.length > 0) parts.push(fmt("group.summaryBannedWords", ov.bannedWords.length));
-    return parts.length > 0 ? parts.join(" · ") : t("group.noOverrides");
+    return parts;
   };
 
   const removeOverride = async (openid: string) => {
@@ -362,6 +369,22 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     const next: Record<string, Record<string, unknown>> = { ...groupOverrides };
     delete next[openid];
     await saveField("groupOverrides", next);
+  };
+
+  /** 保存某群的关键词回复规则：写进该群覆盖项，不影响其它群；空规则也保留覆盖（显式清空）。 */
+  const saveGroupAutoReplies = async (openid: string, rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => {
+    const next: Record<string, Record<string, unknown>> = { ...groupOverrides };
+    next[openid] = { ...(next[openid] ?? {}), autoReplies: rules };
+    const res = await saveField("groupOverrides", next);
+    if (!res.ok) return { ok: false, error: res.error };
+    // 回读确认：避免保存成功提示但覆盖没真正落盘。
+    const saved = (res.data?.groupOverrides ?? {}) as Record<string, unknown>;
+    if (!Array.isArray((saved[openid] as Record<string, unknown> | undefined)?.autoReplies)) {
+      const message = fmt("notice.groupOverrideSaveNoEffect", `${openid.slice(0, 10)}…`);
+      flash(message, "error");
+      return { ok: false, error: message };
+    }
+    return { ok: true };
   };
 
   // ── 下拉选项 ────────────────────────────────────────────────────────────────
@@ -679,22 +702,48 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     },
   ].filter((g) => g.rows.every(Boolean));
 
-  /** 按群覆盖列表（「按群配置」tab 的内容）。 */
-  const overrideList = h("div", { className: "qbot-settingList" },
-    Object.keys(groupOverrides).length === 0
-      ? h("div", { className: "qbot-emptyHint" }, t("group.empty"))
-      : Object.entries(groupOverrides).map(([openid, ov]) =>
-          h("div", { key: openid, className: "qbot-settingRow" },
-            h("div", { className: "qbot-settingCopy" },
-              h("span", { className: "qbot-settingTitle qbot-mono", title: openid },
-                `${openid.slice(0, 12)}${openid.length > 12 ? "…" : ""}`),
-              h("span", { className: "qbot-settingDesc" }, overrideSummary(ov))),
-            h("div", { className: "qbot-inlineActions" },
-              h("button", { className: "qbot-btn", type: "button", onClick: () => setView({ kind: "overrideEdit", openid }) }, t("common.edit")),
-              h("button", { className: "qbot-btn qbot-btnDanger", type: "button", onClick: () => void removeOverride(openid) }, t("common.delete"))))),
-    h("div", { className: "qbot-editActions" },
-      h("span", { className: "qbot-hint" }, t("group.overrideHint")),
-      h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: () => setView({ kind: "overrideEdit", openid: "" }) }, t("group.add"))));
+  /** 按群覆盖列表（「按群配置」tab 的内容）：Hero 概览 + 群卡片墙。 */
+  const overrideCount = Object.keys(groupOverrides).length;
+  const overrideList = h("div", { className: "qbot-overridePage" },
+    // Hero 概览
+    h("div", { className: `qbot-overrideHero${overrideCount ? " is-on" : ""}` },
+      h("div", { className: "qbot-overrideHeroMain" },
+        h("div", { className: "qbot-overrideHeroTitle" },
+          h("span", { className: "qbot-overrideHeroIcon", "aria-hidden": "true" }, "⌘"),
+          h("strong", null, t("group.title"))),
+        h("div", { className: "qbot-overrideHeroDesc" }, t("group.hint"))),
+      h("div", { className: "qbot-overrideHeroSide" },
+        h("span", { className: "qbot-overrideHeroStat" }, fmt("group.configuredCount", String(overrideCount))),
+        h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: () => setView({ kind: "overrideEdit", openid: "" }) },
+          h("span", { className: "qbot-overrideAddIcon", "aria-hidden": "true" }, "＋"), t("group.add")))),
+    // 群卡片墙 / 空状态
+    overrideCount === 0
+      ? h("div", { className: "qbot-overrideEmpty" },
+          h("span", { className: "qbot-overrideEmptyIcon", "aria-hidden": "true" }, "⌘"),
+          h("strong", null, t("group.empty")))
+      : h("div", { className: "qbot-overrideGrid" },
+          Object.entries(groupOverrides).map(([openid, ov]) => {
+            const chips = overrideChips(ov as Record<string, unknown>);
+            const groupName = overrideGroupInfos[openid]?.group_name?.trim();
+            return h("div", { key: openid, className: "qbot-overrideCard" },
+              h("div", { className: "qbot-overrideCardTop" },
+                h("span", { className: "qbot-overrideCardIcon", "aria-hidden": "true" }, "#"),
+                h("div", { className: "qbot-overrideCardWho" },
+                  h("span", { className: "qbot-overrideCardName", title: groupName || openid },
+                    groupName || `${openid.slice(0, 12)}${openid.length > 12 ? "…" : ""}`),
+                  groupName
+                    ? h("span", { className: "qbot-overrideCardId qbot-mono", title: openid }, openid)
+                    : null),
+                h("div", { className: "qbot-overrideCardOps" },
+                  h("button", { className: "qbot-btn qbot-overrideCardBtn", type: "button", onClick: () => setView({ kind: "overrideEdit", openid }) }, t("common.edit")),
+                  h("button", { className: "qbot-btn qbot-btnDanger qbot-overrideCardBtn", type: "button", onClick: () => void removeOverride(openid) }, t("common.delete")))),
+              h("div", { className: "qbot-overrideCardChips" },
+                chips.length
+                  ? chips.map((chip, i) => h("span", { key: i, className: "qbot-overrideChip" }, chip))
+                  : h("span", { className: "qbot-overrideChip is-none" }, t("group.noOverrides"))));
+          })),
+    h("div", { className: "qbot-overrideFoot" },
+      h("span", { className: "qbot-hint" }, t("group.overrideHint"))));
 
   // ── 右栏顶部菜单（navGroups）────────────────────────────────────────────────
   type NavItem = { id: string; label: string; view: View; match: (v: View) => boolean };
@@ -704,6 +753,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
       items: [
         { id: "overview", label: t("console.navOverview"), view: { kind: "overview" }, match: (v) => v.kind === "overview" },
         { id: "archive", label: t("console.navArchive"), view: { kind: "archive" }, match: (v) => v.kind === "archive" },
+        { id: "memory", label: t("mem.nav"), view: { kind: "memory" }, match: (v) => v.kind === "memory" },
         { id: "schedule", label: t("nav.schedule"), view: { kind: "schedule" }, match: (v) => v.kind === "schedule" },
       ],
     },
@@ -723,7 +773,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
         {
           id: "moderation", label: t("console.navAutoMute"),
           view: { kind: "platform", focus: { nav: "g:moderation" } } as View,
-          match: (v: View) => v.kind === "platform",
+          match: (v: View) => v.kind === "platform" && v.focus?.nav === "g:moderation",
         },
       ],
     },
@@ -762,9 +812,18 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     }
     switch (view.kind) {
       case "overview":
-        return pane(t("console.navOverview"), t("nav.overviewHint"), h(OverviewPane, { bot: detailBot, groupCount: groups.length }));
+        return pane(t("console.navOverview"), t("nav.overviewHint"), h(OverviewPane, { bot: detailBot, groupCount: groups.length, rpcCall, appId: detailAppId }));
       case "archive":
         return h(ArchiveDialog, { rpcCall, detailAppId, embedded: true, onClose: () => setView({ kind: "overview" }) });
+      case "memory":
+        // 独立包装：让记忆面板 flex 吃掉 .qbot-mainBody 的剩余高度（与归档 embedShell 同款），
+        // 两栏内部各自滚动，页面不再在底部留一大片死白。
+        return h("div", { className: "qbot-pane qbot-memWrap" },
+          h(MemoryManager, {
+            rpcCall, appId: detailAppId,
+            groups, overrideIds: overrideIds,
+            onNotify: (text: string, tone?: "success" | "error") => flash(text, tone),
+          }));
       case "schedule":
         // 定时消息：嵌在右栏里跑完整 CRUD（跨机器人视角在文件工作台的同名 tab 里还有一份，
         // 这里按"当前机器人"锁定，避免两处各写一套实现）。
@@ -830,6 +889,8 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
         return h(PlatformTools, {
           rpcCall, appId: detailAppId, groups, onNotify: (text: string) => setNotice(text), embedded: true,
           focus: view.focus,
+          groupOverrides,
+          onSaveAutoReplies: saveGroupAutoReplies,
         });
       case "guild":
         return h(GuildManager, { rpcCall, appId: detailAppId, onNotify: (text: string) => setNotice(text), embedded: true });

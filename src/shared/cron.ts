@@ -176,59 +176,85 @@ export function isValidCron(expr: string): boolean {
   return parseCron(expr) !== null;
 }
 
-/**
- * 判断某个「墙钟时刻」是否满足 cron。
- * 注意：入参是目标时区的墙钟分量（年/月/日/时/分/星期），不是 UTC 瞬时——
- * cron 字段本就以当地墙钟解释，必须与 nextCronRun 在墙钟空间步进保持一致。
- * dom/dow 为 OR 关系，除非其中之一是 *。
- */
-function matches(
-  c: CronMatcher,
-  mo: number,
-  d: number,
-  h: number,
-  mi: number,
-  wd: number,
-): boolean {
-  if (!c.month.includes(mo)) return false;
-  const domOk = c.dom.includes(d);
-  const dowOk = c.dow.includes(wd);
-  let dayOk: boolean;
-  if (c.domStar && c.dowStar) dayOk = true;
-  else if (c.domStar) dayOk = dowOk;
-  else if (c.dowStar) dayOk = domOk;
-  else dayOk = domOk || dowOk;
-  if (!dayOk) return false;
-  return c.hour.includes(h) && c.minute.includes(mi);
+/** 字段跳跃的最大迭代次数：不可能日期（如 2 月 30 日）最多跳 5 年，每次至少跨一个字段取值。 */
+const MAX_JUMP_ITERATIONS = 100_000;
+
+/** 在有序取值集合里找「≥ current 的最小值」，没有则返回 null（表示要进位到下一字段）。 */
+function nextAtOrAfter(values: number[], current: number): number | null {
+  for (const v of values) if (v >= current) return v;
+  return null;
 }
 
-const MAX_LOOKAHEAD_MINUTES = 5 * 366 * 24 * 60; // 约 5 年，防止极端组合死循环
+/** 墙钟分量进位到下一天（y/mo/d 用 Date.UTC 归一，天然处理月末/闰年/跨年）。 */
+function advanceDay(y: number, mo: number, d: number): [number, number, number] {
+  const nd = new Date(Date.UTC(y, mo - 1, d + 1));
+  return [nd.getUTCFullYear(), nd.getUTCMonth() + 1, nd.getUTCDate()];
+}
 
 /**
  * 计算自 now 之后下一次满足 cron 的真实瞬时（epoch 毫秒）。
- * 在目标时区的「墙钟」空间按分钟步进，对每条候选调用 matches。
- * 找不到（如 2 月 30 日这种不可能组合）返回 null。
+ *
+ * 在目标时区的「墙钟」空间按字段跳跃：月 → 日 → 时 → 分，每次直接跳到下一个可取字段值，
+ * 而不是逐分钟线性枚举。最坏情况（不可能日期）只需数千次跳跃，而非 5 年 × 52.5 万分钟。
+ * 墙钟分量的进位全部用 Date.UTC 完成（墙钟空间无 DST，进位始终可靠），最终用
+ * wallToEpoch 一次性换算成真实瞬时，DST 偏移按日缓存逻辑不变。
+ *
+ * 语义与旧的逐分钟枚举完全一致：起点为墙钟 now+1 分钟并对齐到整分钟，返回严格 > now 的首次命中。
  */
 export function nextCronRun(expr: string, tz: string | undefined, now: Date): Date | null {
   const c = parseCron(expr);
   if (!c) return null;
   const tzz = normalizeTz(tz);
-  // 从 now 之后一分钟（目标时区墙钟）开始枚举；cursor 的 UTC 字段即墙钟分量。
+  // 起点：now 之后一分钟的墙钟，cursor 的 UTC 字段即墙钟分量（秒被丢弃，对齐整分钟）。
   const startWall = new Date(now.getTime() + tzOffsetMs(now.getTime(), tzz) + 60_000);
-  let cursor = new Date(startWall.getTime());
-  for (let i = 0; i < MAX_LOOKAHEAD_MINUTES; i++) {
-    const y = cursor.getUTCFullYear();
-    const mo = cursor.getUTCMonth() + 1;
-    const d = cursor.getUTCDate();
-    const h = cursor.getUTCHours();
-    const mi = cursor.getUTCMinutes();
-    const epoch = wallToEpoch(y, mo, d, h, mi, tzz);
-    if (epoch > now.getTime()) {
-      // 星期仅由日历日期决定，与时区无关。
-      const wd = new Date(Date.UTC(y, mo - 1, d)).getUTCDay();
-      if (matches(c, mo, d, h, mi, wd)) return new Date(epoch);
+  let y = startWall.getUTCFullYear();
+  let mo = startWall.getUTCMonth() + 1;
+  let d = startWall.getUTCDate();
+  let h = startWall.getUTCHours();
+  let mi = startWall.getUTCMinutes();
+
+  for (let i = 0; i < MAX_JUMP_ITERATIONS; i++) {
+    // 1) 月：不在允许集合就跳到下一个允许月（或明年 1 月），并重置日/时/分。
+    let v = nextAtOrAfter(c.month, mo);
+    if (v === null) { y += 1; mo = 1; d = 1; h = 0; mi = 0; continue; }
+    if (v !== mo) { mo = v; d = 1; h = 0; mi = 0; continue; }
+
+    // 2) 日：dom/dow 的 OR 语义（与 matches 一致），不满足就跳到明天。
+    const wd = new Date(Date.UTC(y, mo - 1, d)).getUTCDay();
+    const domOk = c.dom.includes(d);
+    const dowOk = c.dow.includes(wd);
+    let dayOk: boolean;
+    if (c.domStar && c.dowStar) dayOk = true;
+    else if (c.domStar) dayOk = dowOk;
+    else if (c.dowStar) dayOk = domOk;
+    else dayOk = domOk || dowOk;
+    if (!dayOk) {
+      [y, mo, d] = advanceDay(y, mo, d);
+      h = 0; mi = 0; continue;
     }
-    cursor = new Date(cursor.getTime() + 60_000);
+
+    // 3) 时：当天没有更晚的允许小时就跳到明天 0 点。
+    v = nextAtOrAfter(c.hour, h);
+    if (v === null) {
+      [y, mo, d] = advanceDay(y, mo, d);
+      h = 0; mi = 0; continue;
+    }
+    if (v !== h) { h = v; mi = 0; continue; }
+
+    // 4) 分：当前小时没有更晚的允许分钟就跳到下一小时 0 分（Date.UTC 处理跨天/月/年）。
+    v = nextAtOrAfter(c.minute, mi);
+    if (v === null) {
+      const nh = new Date(Date.UTC(y, mo - 1, d, h + 1, 0, 0));
+      y = nh.getUTCFullYear(); mo = nh.getUTCMonth() + 1; d = nh.getUTCDate();
+      h = nh.getUTCHours(); mi = 0; continue;
+    }
+    if (v !== mi) { mi = v; continue; }
+
+    // 四个字段都命中。换算成真实瞬时并确认严格晚于 now（DST 回拨场景可能落在 now 之前）。
+    const epoch = wallToEpoch(y, mo, d, h, mi, tzz);
+    if (epoch > now.getTime()) return new Date(epoch);
+    // 墙钟时刻落在 now 之前（如 DST 回拨）：推进一分钟再找。
+    mi += 1;
   }
   return null;
 }

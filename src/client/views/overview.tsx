@@ -10,7 +10,9 @@
  */
 import * as React from "react";
 import { fmt, h, t } from "../i18n/index.js";
-import type { BotInfo } from "../types.js";
+import type { BotInfo, RpcCall } from "../types.js";
+import { val } from "../ui.js";
+import { useGroupInfos } from "../group-info.js";
 
 type Range = "24h" | "7d" | "30d";
 
@@ -158,9 +160,52 @@ const QUOTE_LABEL_KEYS: Record<string, string> = {
   all: "policy.quoteScopeAll",
 };
 
-export function OverviewPane(props: { bot: BotInfo | null; groupCount: number }) {
-  const { bot, groupCount } = props;
+export function OverviewPane(props: { bot: BotInfo | null; groupCount: number; rpcCall: RpcCall; appId?: string }) {
+  const { bot, groupCount, rpcCall, appId } = props;
   const counters = bot?.counters ?? { received: 0, sessions: 0, replies: 0, proactive: 0, errors: 0 };
+
+  // 归档消息总数 / 定时任务条数：这两项不在 BotInfo 里，进页面按需拉一次。
+  const [archiveTotal, setArchiveTotal] = React.useState(0);
+  const [archiveChats, setArchiveChats] = React.useState(0);
+  const [topChats, setTopChats] = React.useState<Array<{ chat: string; scope: "group" | "c2c"; name: string; count: number }>>([]);
+  const [scheduleTotal, setScheduleTotal] = React.useState(0);
+  const [scheduleEnabled, setScheduleEnabled] = React.useState(0);
+  React.useEffect(() => {
+    let alive = true;
+    const payload = appId ? { appId } : {};
+    void Promise.allSettled([
+      rpcCall("archive.stats", payload),
+      rpcCall("schedule.list", payload),
+    ]).then(([archRes, schedRes]) => {
+      if (!alive) return;
+      if (archRes.status === "fulfilled" && archRes.value.ok) {
+        const v = val(archRes.value) ?? {};
+        setArchiveTotal(Number(v.total ?? 0));
+        setArchiveChats(Number(v.chats ?? 0));
+        setTopChats(Array.isArray(v.topChats) ? v.topChats : []);
+      }
+      if (schedRes.status === "fulfilled" && schedRes.value.ok) {
+        const v = val(schedRes.value) ?? {};
+        const list = Array.isArray(v.schedules) ? v.schedules : [];
+        setScheduleTotal(list.length);
+        setScheduleEnabled(list.filter((e: any) => e?.enabled !== false).length);
+      }
+    });
+    return () => { alive = false; };
+  }, [rpcCall, appId]);
+
+  // 群活跃排行的群名补齐：topChats 的 chat 是 group:<openid>，走共享群资料缓存。
+  const rankGroupIds = React.useMemo(() =>
+    topChats.filter((c) => c.scope === "group" && c.chat.startsWith("group:")).map((c) => c.chat.slice(6)),
+    [topChats]);
+  const groupInfos = useGroupInfos(rpcCall, appId ?? "", rankGroupIds);
+  const rankName = (c: { chat: string; scope: "group" | "c2c"; name: string }): string => {
+    if (c.scope === "group" && c.chat.startsWith("group:")) {
+      return groupInfos[c.chat.slice(6)]?.group_name || c.name || c.chat || t("ov.unknownChat");
+    }
+    return c.name || c.chat || t("ov.unknownChat");
+  };
+
   const daily = (bot?.daily ?? {}) as Record<string, number>;
   const hourly = (bot?.hourly ?? {}) as Record<string, number>;
   const config = (bot?.config ?? {}) as Record<string, unknown>;
@@ -202,6 +247,19 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number })
       h("div", { className: "qbot-ovCardHead" }, h("strong", null, title)),
       body);
 
+  /** 群活跃排行：归档统计里的 topChats，群名走共享群资料缓存，缺失回退到 chat 键。 */
+  const rankCard = card(t("ov.rankTitle"),
+    topChats.length
+      ? h("ol", { className: "qbot-ovRank" },
+          topChats.map((c, i) =>
+            h("li", { className: "qbot-ovRankRow", key: c.chat },
+              h("span", { className: "qbot-ovRankNo" }, String(i + 1)),
+              h("span", { className: "qbot-ovRankName", title: c.chat }, rankName(c)),
+              h("span", { className: "qbot-ovRankTag" },
+                c.scope === "group" ? t("ov.scopeGroup") : t("ov.scopeDm")),
+              h("strong", { className: "qbot-ovRankCount" }, String(c.count)))))
+      : h("div", { className: "qbot-ovEmpty" }, t("ov.empty")));
+
   const wsState = String(bot?.ws?.state ?? "idle");
   const wsLabel = ({
     idle: t("status.idle"),
@@ -225,6 +283,10 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number })
   const banned = Array.isArray(config.bannedWords) ? config.bannedWords.length : 0;
   const overrides = config.groupOverrides && typeof config.groupOverrides === "object"
     ? Object.keys(config.groupOverrides as Record<string, unknown>).length : 0;
+  // 开关项取生效值（缺失走 meta.ts 的 def），补满摘要网格最后一行两位。
+  const onOffText = (v: boolean) => t(v ? "ov.enabled" : "ov.disabled");
+  const fullReplyText = onOffText(Boolean(config.groupFullReply ?? true));
+  const respondBotsText = onOffText(Boolean(config.respondToBots ?? false));
 
   return h("div", { className: "qbot-ovPane" },
     h("div", { className: "qbot-consoleMetricGrid qbot-ovMetricGrid" },
@@ -233,7 +295,9 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number })
       metric(t("stats.proactive"), proactive, "", fmt("console.ovShare", replyShare(proactive))),
       metric(t("stats.pendingQueue"), pending, pending > 0 ? "warning" : "", pending > 0 ? t("console.ovWaiting") : t("console.ovClear")),
       metric(t("ov.sessionsActive"), boundSessions, "", fmt("ov.sessionsSub", String(counters.sessions ?? 0))),
-      metric(t("ov.buffered"), bufferedTotal, "", fmt("ov.bufferGroups", String(buffers.length)))),
+      metric(t("ov.buffered"), bufferedTotal, "", fmt("ov.bufferGroups", String(buffers.length))),
+      metric(t("ov.archiveTotal"), archiveTotal, "", fmt("ov.archiveSub", String(archiveChats))),
+      metric(t("ov.scheduleTotal"), scheduleTotal, "", fmt("ov.scheduleSub", String(scheduleEnabled)))),
 
     h("div", { className: "qbot-consoleChart qbot-ovTrendCard" },
       h("div", { className: "qbot-ovChartHead" },
@@ -277,5 +341,8 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number })
           fact(t("replyLocale.labelShort"), localeText),
           fact(t("quota.daily"), quota > 0 ? String(quota) : t("quota.unlimitedZero")),
           fact(t("feature.bannedWords"), banned > 0 ? fmt("ov.bannedCount", String(banned)) : t("ov.none")),
-          fact(t("group.title"), overrides > 0 ? fmt("ov.overrideCount", String(overrides)) : t("ov.none"))))));
+          fact(t("group.title"), overrides > 0 ? fmt("ov.overrideCount", String(overrides)) : t("ov.none")),
+          fact(t("policy.fullGroupReply"), fullReplyText),
+          fact(t("policy.respondBots"), respondBotsText))),
+      rankCard));
 }

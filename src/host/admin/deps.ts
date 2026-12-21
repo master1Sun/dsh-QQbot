@@ -17,6 +17,7 @@ import type { JoinApprovalService } from "../join-approval/service.js";
 import type { GuildModerationService } from "../guild-moderation/service.js";
 import type { GuildReplyService } from "../guild-reply/service.js";
 import type { GuildKeywordService } from "../guild-keyword-mod/service.js";
+import type { ChatMemoryStore } from "../infra/memory.js";
 
 export interface AdminDeps {
   ctx: AdminServiceContext;
@@ -40,6 +41,8 @@ export interface AdminDeps {
   platformBot: (appId: unknown) => BotRuntime | null;
   /** 行为配置白名单（供 config 相关端点遍历）。 */
   botConfigFields: readonly string[];
+  /** 每聊天长期记忆（记忆管理页列举 / 删除 / 清空）。 */
+  memory?: ChatMemoryStore;
   /** AI 操作助手（日志 / 用量）。 */
   aiOps?: AiOpsService;
   /** AI 群规审核服务。 */

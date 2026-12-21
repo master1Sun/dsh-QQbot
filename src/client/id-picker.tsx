@@ -6,6 +6,7 @@
  * - 输入框内容即过滤词：按 openid / 名称 / 真实群名模糊匹配，清空后展示全部候选。
  */
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { useGroupInfos } from "./group-info.js";
 import { fmt, h, t } from "./i18n/index.js";
 import type { RpcCall } from "./types.js";
@@ -55,9 +56,13 @@ export function useArchiveChats(rpcCall: RpcCall, appId: string) {
 
 /** 下拉菜单最多直接渲染的候选条数（其余靠输入过滤收敛）。 */
 const MAX_RENDER = 50;
+/** 菜单最大高度 / 与输入框的间距，用于判断下方空间是否够放。 */
+const MENU_MAX = 240;
+const MENU_GAP = 4;
 
 /**
- * openid 可搜索下拉：input + 绝对定位候选菜单。
+ * openid 可搜索下拉：input + 挂到 body 的 fixed 候选菜单。
+ * 菜单必须脱离表单滚动容器：卡片和 .qbot-editForm 都带 overflow，绝对定位会被裁切 / 被下一张卡片盖住。
  * 候选项 onMouseDown preventDefault 保住输入框焦点，点击后不闪断；Esc 关闭。
  */
 export function OpenIdPicker(props: {
@@ -76,10 +81,77 @@ export function OpenIdPicker(props: {
 }) {
   const { chats, scope, value, onChange, readOnly, loading, error, placeholder, ariaLabel, rpcCall, appId } = props;
   const [open, setOpen] = React.useState(false);
+  /** 聚焦编辑态：显示真实 openid 供过滤/粘贴；失焦则显示可辨认的名称。 */
+  const [editing, setEditing] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  /** fixed 弹层坐标（相对视口）；下方空间不足时翻到输入框上方。 */
+  const [pos, setPos] = React.useState<{ left: number; top: number; width: number; placement: "bottom" | "top" }>({
+    left: 0,
+    top: 0,
+    width: 0,
+    placement: "bottom",
+  });
+
+  const placeMenu = React.useCallback(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const r = input.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - r.bottom;
+    const placement =
+      spaceBelow < Math.min(MENU_MAX, 180) + MENU_GAP && r.top > spaceBelow ? "top" : "bottom";
+    setPos({
+      left: r.left,
+      top: placement === "bottom" ? r.bottom + MENU_GAP : r.top - MENU_GAP,
+      width: r.width,
+      placement,
+    });
+  }, []);
+
+  const openMenu = React.useCallback(() => {
+    placeMenu();
+    setOpen(true);
+  }, [placeMenu]);
+
+  React.useEffect(() => {
+    if (!open || readOnly) return;
+    placeMenu();
+    const onDoc = (e: any) => {
+      const target = e.target as Node;
+      if (inputRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDoc, true);
+    window.addEventListener("scroll", placeMenu, true);
+    window.addEventListener("resize", placeMenu);
+    return () => {
+      document.removeEventListener("pointerdown", onDoc, true);
+      window.removeEventListener("scroll", placeMenu, true);
+      window.removeEventListener("resize", placeMenu);
+    };
+  }, [open, readOnly, placeMenu]);
 
   const pool = React.useMemo(() => chats.filter((c) => c.scope === scope), [chats, scope]);
   // 与归档弹窗、平台能力群下拉共用缓存，避免重复打群资料接口（官方限频 30 QPM）。
   const groupInfoMap = useGroupInfos(rpcCall ?? NOOP_RPC, appId ?? "", rpcCall ? pool.map((c) => c.openid) : []);
+
+  /**
+   * 已选 openid 反查成可辨认的名称用于「展示」：群聊取真实群名、单聊取昵称；
+   * 拿不到就原样显示 openid。提交值始终是 openid，不受展示层影响。
+   */
+  const selected = pool.find((c) => c.openid === value);
+  const selectedName = selected
+    ? scope === "group"
+      ? groupInfoMap[selected.openid]?.group_name
+        ? String(groupInfoMap[selected.openid].group_name)
+        : ""
+      : selected.name
+    : "";
+  const showingName = Boolean(selectedName);
+  const displayText = showingName ? selectedName : value;
+  /** 编辑态显示真实 openid（过滤/粘贴），否则显示名称。 */
+  const fieldValue = editing && !readOnly ? value : displayText;
+
   const q = value.trim().toLowerCase();
   const list = q
     ? pool.filter(
@@ -106,34 +178,57 @@ export function OpenIdPicker(props: {
     const n = groupInfoMap[c.openid]?.group_member_num;
     return typeof n === "number" && n > 0 ? n : 0;
   };
-  /** id 行前缀：显式标注这个 id 是谁的，避免群候选被误认为成员的用户 id。 */
-  const idPrefix = scope === "group" ? t("idpick.groupIdLabel") : t("idpick.userIdLabel");
+  const menuStyle: React.CSSProperties = {
+    left: pos.left,
+    width: pos.width,
+    maxHeight: MENU_MAX,
+    ...(pos.placement === "bottom" ? { top: pos.top } : { bottom: window.innerHeight - pos.top }),
+  };
 
   return h(
     "div",
     { className: "qbot-idPicker", "data-open": open ? "true" : undefined },
     h("input", {
-      className: "qbot-input qbot-mono",
-      value,
+      ref: inputRef,
+      className: `qbot-input${showingName && !editing ? "" : " qbot-mono"}`,
+      value: fieldValue,
       readOnly: Boolean(readOnly),
       placeholder: placeholder ?? t("sched.form.recipientPlaceholder"),
       autoComplete: "off",
-      onFocus: () => setOpen(true),
-      onBlur: () => setOpen(false),
+      onFocus: () => {
+        if (!readOnly) setEditing(true);
+        openMenu();
+      },
+      onBlur: () => {
+        setEditing(false);
+        setOpen(false);
+      },
       onKeyDown: (ev: any) => {
-        if (ev.key === "Escape") setOpen(false);
+        if (ev.key === "Escape") {
+          setOpen(false);
+          inputRef.current?.blur();
+        }
       },
       onChange: (ev: any) => {
-        setOpen(true);
+        openMenu();
         onChange(ev.target.value);
       },
       "aria-label": ariaLabel ?? t("sched.form.recipient"),
     }),
     open && !readOnly
-      ? h(
-          "div",
-          { className: "qbot-idPickerMenu", role: "listbox", "aria-label": t("idpick.title") },
-          loading
+      ? createPortal(
+          h(
+            "div",
+            {
+              ref: menuRef,
+              className: `qbot-idPickerMenu is-${pos.placement}`,
+              role: "listbox",
+              "aria-label": t("idpick.title"),
+              style: menuStyle,
+              // 菜单整体保住输入框焦点：点候选项 / 滚动条都不触发 blur 关闭。
+              onMouseDown: (ev: any) => ev.preventDefault(),
+            },
+            loading
             ? h("div", { className: "qbot-idPickerState" }, t("idpick.loading"))
             : error
               ? h("div", { className: "qbot-idPickerState" }, fmt("notice.archiveReadFailed", error))
@@ -159,7 +254,9 @@ export function OpenIdPicker(props: {
                           onMouseDown: (ev: any) => ev.preventDefault(),
                           onClick: () => {
                             onChange(c.openid);
+                            setEditing(false);
                             setOpen(false);
+                            inputRef.current?.blur();
                           },
                         },
                         h("span", { className: "qbot-idPickerHead" },
@@ -168,13 +265,19 @@ export function OpenIdPicker(props: {
                             ? h("span", { className: "qbot-convGroupMembers", title: fmt("archive.groupMemberNum", String(memberNum(c))) },
                                 fmt("archive.groupMembersShort", String(memberNum(c))))
                             : null),
-                        h("span", { className: "qbot-idPickerId" }, `${idPrefix}${c.openid}`),
+                        h(
+                          "span",
+                          { className: "qbot-idPickerId" },
+                          fmt(scope === "group" ? "idpick.groupIdLabel" : "idpick.userIdLabel", c.openid),
+                        ),
                       ),
                     ),
                     list.length > shown.length
                       ? h("div", { className: "qbot-idPickerState" }, fmt("idpick.candidates", list.length))
                       : null,
                   ],
+          ),
+          document.body,
         )
       : null,
   );

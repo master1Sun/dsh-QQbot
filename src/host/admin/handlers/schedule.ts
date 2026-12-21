@@ -47,7 +47,7 @@ const { ctx, schedules, scriptGen, primaryAppId, logger } = d;
       goal: typeof payload.goal === "string" ? payload.goal : undefined,
       notifyWhen: typeof payload.notifyWhen === "string" ? payload.notifyWhen : undefined,
       verify: typeof payload.verify === "boolean" ? payload.verify : undefined,
-      // @全体成员：与 text / group 任务的勾选框对应，漏传会导致保存后不生效。
+      // @全体成员：与群聊任务的勾选框对应（text / ai / tool 均可），漏传会导致保存后不生效。
       atEveryone: typeof payload.atEveryone === "boolean" ? payload.atEveryone
         : payload.atEveryone === "true" ? true
           : payload.atEveryone === "false" ? false : undefined,

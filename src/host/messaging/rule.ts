@@ -36,6 +36,7 @@ import {
   recentGroupMessages,
 } from "./state.js";
 import { buildGroupFullPrompt, evaluateGroupMessage } from "../infra/value-filter.js";
+import { matchAutoReply } from "./auto-reply.js";
 import {
   atBot,
   parseMessagePayload,
@@ -315,6 +316,42 @@ async function enforceBannedWords(
   return true;
 }
 
+/**
+ * 关键词自动回复：命中规则则由程序直接发预设文本，不调用 AI、不吃主动配额（走被动回复通道）。
+ * 剥离开头的 @提及后再匹配（群 @机器人时 content 带 <@id> 前缀）。
+ * 返回是否命中并已处理（命中后调用方应 return null，不再进 AI 会话）。
+ */
+async function tryAutoReply(
+  bot: BotRuntime,
+  config: QqbotConfig,
+  target: { scope: "group" | "c2c"; openid: string },
+  content: string,
+  msgId: string,
+  chat: string,
+  logger: Pick<Console, "info" | "warn" | "error">,
+): Promise<boolean> {
+  const rules = config.autoReplies;
+  if (!rules?.length || !msgId) return false;
+  const plain = content.replace(/^(?:\s*<@!?[A-Za-z0-9_-]{8,}>)+/, "").trim();
+  const rule = matchAutoReply(rules, plain);
+  if (!rule) return false;
+  try {
+    // 被动回复：msgId 取当前消息，msgSeq 从 1 开始（与命令回复同机制，互不共享序号）。
+    await bot.client.sendText(target, rule.reply, { msgId, msgSeq: 1 });
+    bot.state.counters.replies += 1;
+    void bot.archiver.append({
+      kind: "reply",
+      chat,
+      content: rule.reply,
+      note: `auto-reply:${rule.keyword}`,
+    });
+    logger.info(`[dsh-qqbot] 关键词自动回复命中「${rule.keyword}」→ ${chat}`);
+  } catch (error) {
+    logger.warn("[dsh-qqbot] 关键词自动回复发送失败:", error instanceof Error ? error.message : error);
+  }
+  return true;
+}
+
 /** Agent 是否仍然存活可复用（registry get 已过滤 disposed）。 */
 function liveAgent(agents: QqRuleContext["agents"], sessionId: string | undefined): LiveAgent | undefined {
   if (!sessionId) return undefined;
@@ -546,6 +583,8 @@ export function createQqRule({
           commandCtx,
         );
         if (command.handled) return null;
+        // 关键词自动回复：命令之后、价值过滤之前；命中即程序直接发预设文本，不进 AI。
+        if (await tryAutoReply(bot, config, target, content, payload.id ?? "", `group:${target.openid}`, logger)) return null;
         // @ 机器人 → 跳过价值过滤，直接回复（并允许使用工具）。
         // 判定次序：① mentions 带 bot/is_you 标记（最可靠，平台原生字段）；② 已学习
         // 本 bot 在该群的自身 openid（AT 事件 content 首个 <@id>，见 learnSelfOpenid）
@@ -578,7 +617,7 @@ export function createQqRule({
         const groupChatKey = `group:${target.openid}`;
         const [attachCtx, memoryBlock] = await Promise.all([
           attachmentContextOf(bot, payload, logger, config),
-          config.memoryEnabled && memory ? memory.promptBlock(groupChatKey) : Promise.resolve(null),
+          config.memoryEnabled && memory ? memory.promptBlock(groupChatKey, 800, content) : Promise.resolve(null),
         ]);
         // 通过过滤 → 走统一的会话入口（与 AT 相同，但提示词带触发消息上下文）。
         return enterConversation({
@@ -663,12 +702,14 @@ export function createQqRule({
       if (!scheduled) {
         const command = await runCommand(content, { scope: target.scope, openid: target.openid, sender, msgId }, commandCtx);
         if (command.handled) return null;
+        // 关键词自动回复：命令之后、AI 会话之前；命中即程序直接发预设文本。
+        if (await tryAutoReply(bot, config, target, content, msgId, `${target.scope}:${target.openid}`, logger)) return null;
       }
 
       const chatKey = `${target.scope}:${target.openid}`;
       const [attachCtx, memoryBlock] = await Promise.all([
         attachmentContextOf(bot, payload, logger, config),
-        config.memoryEnabled && memory ? memory.promptBlock(chatKey) : Promise.resolve(null),
+        config.memoryEnabled && memory ? memory.promptBlock(chatKey, 800, content) : Promise.resolve(null),
       ]);
       return enterConversation({
         bot,
@@ -749,6 +790,7 @@ async function enterConversation(args: EnterConversationArgs): Promise<WebhookSe
           scheduled: true,
           silentOk: payload.__silentOk === true,
           ...(typeof payload.__scheduleId === "string" && payload.__scheduleId ? { scheduleId: payload.__scheduleId } : {}),
+          atEveryone: payload.__atEveryone === true,
         }
       : {}),
   };

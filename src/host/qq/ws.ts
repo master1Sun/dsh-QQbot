@@ -12,6 +12,7 @@ import { QQBot, type QQBotInboundMessage, type QQBotOptions } from "@tencent-con
 import { FULL_INTENTS } from "@tencent-connect/qqbot-nodejs/protocol";
 import type { QqbotConfig } from "../../shared/config.js";
 import type { QqEnvelope } from "../../shared/types.js";
+import { withJitter } from "./backoff.js";
 
 export type WsState = "idle" | "connecting" | "connected" | "reconnecting" | "failed";
 
@@ -313,10 +314,12 @@ export class QqWsSource {
     if (generation !== this.#generation) return;
     if (this.#retryTimer) clearTimeout(this.#retryTimer);
     const rateLimited = isRateLimitError(message);
-    const delay = rateLimited
+    const baseDelay = rateLimited
       ? Math.max(RATE_LIMIT_RETRY_MS, this.#retryDelay)
       : this.#retryDelay;
-    this.#retryDelay = Math.min(MAX_RETRY_MS, Math.max(BASE_RETRY_MS, delay * 2));
+    this.#retryDelay = Math.min(MAX_RETRY_MS, Math.max(BASE_RETRY_MS, baseDelay * 2));
+    // ±20% 抖动：多机器人同时掉线时打散重连时刻，避免雷群再次打限流。
+    const delay = withJitter(baseDelay);
     const seconds = Math.round(delay / 1000);
     this.#logger.warn(`[dsh-qqbot] ${seconds}s 后自动重连 AppID ${config.appId}${rateLimited ? "（平台限流，已拉长退避）" : ""}`);
     this.#retryTimer = setTimeout(() => {

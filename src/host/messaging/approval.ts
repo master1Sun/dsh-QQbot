@@ -31,6 +31,39 @@ export interface ApprovalInteractionEvent {
 
 export type ApprovalDecision = "allow" | "deny" | "timeout";
 
+/** 宿主 DSH `approval/request` 的审批结果枚举（与 dsh-user-approval 的 ApprovalOutcome 对齐）。 */
+export type ApprovalOutcome = "allowed-once" | "rejected" | "cancelled" | "unavailable";
+
+/**
+ * 把宿主审批请求的多语言理由收敛成一段中文文案。
+ * 宿主 `displayReason` 形如 `{ en, zh, ... }`，`reason` 是 asker 原始说明理由。
+ * 优先取中文展示文案，回退英文，再回退原始 reason，最后空串。
+ */
+export function describeApprovalRequest(
+  reason: unknown,
+  displayReason: unknown,
+): string {
+  if (displayReason && typeof displayReason === "object" && !Array.isArray(displayReason)) {
+    const map = displayReason as Record<string, unknown>;
+    for (const key of ["zh", "zh-CN", "zh_CN", "zh-Hans"]) {
+      const v = map[key];
+      if (typeof v === "string" && v.trim()) return v.trim().slice(0, 400);
+    }
+    const en = map.en;
+    if (typeof en === "string" && en.trim()) return en.trim().slice(0, 400);
+  }
+  if (typeof reason === "string" && reason.trim()) return reason.trim().slice(0, 400);
+  return "";
+}
+
+/**
+ * 宿主审批结果映射：只有明确允许才放行（allowed-once），其余一律 fail closed。
+ * 超时/拒绝/异常都归为 rejected——绝不误放行一个 QQ 用户没看到的工具调用。
+ */
+export function decisionToOutcome(decision: ApprovalDecision): ApprovalOutcome {
+  return decision === "allow" ? "allowed-once" : "rejected";
+}
+
 interface PendingApproval {
   chatKey: string;
   target: { scope: "c2c" | "group"; openid: string };

@@ -46,6 +46,7 @@ function typeBadge(meta: ConfigFieldMeta, lang: Lang): string {
     case "string[]": return "string[]";
     case "enum": return lang === 0 ? "枚举" : "enum";
     case "object": return lang === 0 ? "对象" : "object";
+    case "object[]": return lang === 0 ? "对象数组" : "object[]";
   }
 }
 

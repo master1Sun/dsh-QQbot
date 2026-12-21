@@ -246,9 +246,13 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-convMonthMeta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .qbot-convMonthName { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); }
 .qbot-convMonth.is-active .qbot-convMonthName { color: var(--q-business); }
-.qbot-convMonthSub { font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-convMonthSub { min-width: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qbot-convMonthCount { flex: none; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); font-variant-numeric: tabular-nums; }
 .qbot-convMonthEmpty { padding: 4px 8px 4px 24px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.qbot-convMonthsToggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 8px 6px 24px; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary, #646a73); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.qbot-convMonthsToggle:hover { background: var(--dsw-alias-interactive-bg-hover, #eef0f3); color: var(--q-business); }
+.qbot-convMonthsChevron { flex: none; color: var(--dsw-alias-label-tertiary, #8f959e); transition: transform .15s ease; }
+.qbot-convMonthsChevron.is-up { transform: rotate(180deg); }
 .qbot-avatarXs { width: 18px; height: 18px; flex: none; }
 /* 右栏：消息内容（标题栏固定，仅消息列表滚动，滚动条不越过标题） */
 .qbot-archMain { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -568,6 +572,24 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 /* cron 预览 */
 .qbot-schedPreview { min-width: 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--q-business) 30%, transparent); border-left: 3px solid var(--q-business); border-radius: 8px; background: color-mix(in srgb, var(--q-business) 8%, transparent); color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .qbot-schedPreview.is-warn { border-color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-label, #b26a00))); border-left-color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-label, #b26a00))); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-label, #b26a00))) 10%, transparent); }
+/* cron 输入语法提示：菜单挂 body 用 fixed 定位，避免被卡片 / 滚动表单裁切 */
+.qbot-cronPicker { position: relative; min-width: 0; width: 100%; }
+.qbot-cronMenu { position: fixed; z-index: 10020; box-sizing: border-box; max-height: 320px; overflow-y: auto; padding: 8px; border: 1px solid var(--dsw-alias-border-l2, #e5e6eb); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: var(--q-shadow-2); }
+.qbot-cronMenuHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 4px 8px; }
+.qbot-cronMenuTitle { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-cronMenuHint { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.qbot-cronFields { display: flex; flex-wrap: wrap; gap: 4px; padding-bottom: 8px; }
+.qbot-cronField { padding: 3px 7px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 6px; background: var(--dsw-alias-bg-module-platform, #f7f8fa); color: var(--dsw-alias-label-secondary, #646a73); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.qbot-cronSyntax { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.qbot-cronSyntaxItem { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 6px; background: color-mix(in srgb, var(--q-business, #3370ff) 8%, transparent); color: var(--dsw-alias-label-secondary, #646a73); font-size: 11px; line-height: 1.4; }
+.qbot-cronSyntaxCode { font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--q-business, #3370ff); }
+.qbot-cronGroupTitle { padding: 4px 4px 6px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-cronOption { width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.qbot-cronOption:hover { background: var(--dsw-alias-interactive-bg-hover, #eef0f3); }
+.qbot-cronOption.is-current { background: color-mix(in srgb, var(--q-business, #3370ff) 10%, transparent); }
+.qbot-cronExpr { flex: none; min-width: 94px; font: 600 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--q-business, #3370ff); }
+.qbot-cronDesc { min-width: 0; font-size: 12px; line-height: 1.4; color: var(--dsw-alias-label-secondary, #646a73); overflow-wrap: anywhere; }
+.qbot-cronEmpty { padding: 12px 8px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary, #8f959e); text-align: center; }
 /* 时区：下拉 + 自定义输入 */
 .qbot-schedTz { display: flex; flex-direction: column; gap: 8px; }
 .qbot-schedTz .qbot-settingSelect { max-width: 100%; }
@@ -578,7 +600,9 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-schedForm .qbot-textarea,
 .qbot-schedForm .qbot-settingSelect,
 .qbot-schedForm .qbot-idPicker,
-.qbot-schedForm .qbot-idPicker .qbot-input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.qbot-schedForm .qbot-idPicker .qbot-input,
+.qbot-schedForm .qbot-cronPicker,
+.qbot-schedForm .qbot-cronPicker .qbot-input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
 /* 命令编辑区 */
 .qbot-schedCmd { display: flex; flex-direction: column; gap: 8px; }
 .qbot-schedCmd .qbot-textarea { resize: vertical; }
@@ -911,25 +935,45 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-ptModLogEmptyIcon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); font-size: 16px; }
 .qbot-ptModLogEmpty strong { font-size: 13px; color: var(--dsw-alias-label-primary, #1f2329); }
 .qbot-ptModLogEmpty span { font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); }
-/* AI 审核 · 禁言成员：批量操作条 + 成员列表（紧凑卡片）。 */
-.qbot-ptMutedOps { min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 12px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); }
-.qbot-ptMutedOpsTop { min-width: 0; display: flex; align-items: center; gap: 8px; }
+/* AI 审核 · 禁言成员：Hero 概览 + 批量操作卡 + 成员卡片墙。 */
+.qbot-ptMuteHero { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 16px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: var(--q-shadow-2); }
+.qbot-ptMuteHero.is-on { border-color: color-mix(in srgb, var(--q-business) 32%, transparent); background: linear-gradient(120deg, color-mix(in srgb, var(--q-business) 8%, var(--dsw-alias-bg-layer-1, #fff)), var(--dsw-alias-bg-layer-1, #fff) 72%); }
+.qbot-ptMuteHeroMain { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.qbot-ptMuteHeroTitle { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.qbot-ptMuteHeroTitle > strong { font-size: 13px; font-weight: 700; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-ptMuteHeroIcon { flex: none; width: 28px; height: 28px; display: inline-grid; place-items: center; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover, #f2f3f5); color: var(--dsw-alias-label-secondary, #646a73); font-size: 16px; font-weight: 700; }
+.qbot-ptMuteHero.is-on .qbot-ptMuteHeroIcon { background: var(--q-business); color: #fff; }
+.qbot-ptMuteHeroDesc { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #646a73); overflow-wrap: anywhere; }
+.qbot-ptMuteHeroStats { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.qbot-ptMuteHeroStats > span { display: inline-flex; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary, #646a73); background: var(--dsw-alias-bg-module-platform, #f7f8fa); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qbot-ptMuteHeroStats > span.is-on { color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); }
+
+/* 批量操作卡：选择/时长一行 + 三个语义色按钮一行。 */
+.qbot-ptMuteOps { min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); }
+.qbot-ptMuteOpsTop { min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .qbot-ptMutedOpsSpacer { flex: 1 1 auto; min-width: 8px; }
-/* 常驻定宽徽标：勾选数量变化时只换文字，不让整行控件左右跳动。 */
-.qbot-ptMutedCount { flex: none; width: 92px; padding: 4px 8px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
-.qbot-ptMutedCount.is-on { color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); }
 .qbot-ptMutedDuration { flex: none; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dsw-alias-label-secondary, #646a73); }
-.qbot-ptMutedDuration .qbot-settingSelect { width: 118px; max-width: none; height: 30px; font-size: 12px; }
-.qbot-ptMutedOpsActions { min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1, #eef0f3); }
-.qbot-btn.qbot-ptMutedBtn { width: 100%; min-width: 0; min-height: 32px; padding: 0 8px; font-size: 12px; }
+.qbot-ptMutedDuration .qbot-settingSelect { width: 118px; max-width: none; height: 32px; font-size: 12px; }
+.qbot-ptMuteOpsActions { min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding-top: 12px; border-top: 1px dashed var(--dsw-alias-border-l1, #eef0f3); }
+.qbot-btn.qbot-ptMuteBtn { width: 100%; min-width: 0; min-height: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
+.qbot-ptMuteBtnIcon { flex: none; font-size: 15px; line-height: 1; font-weight: 700; }
+.qbot-btn.qbot-ptMuteBtn.qbot-btnWarn { color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warn-label, #b26a00)); border-color: color-mix(in srgb, var(--q-warn, #f59e0b) 40%, transparent); background: color-mix(in srgb, var(--q-warn, #f59e0b) 8%, transparent); }
+.qbot-btn.qbot-ptMuteBtn.qbot-btnWarn:hover:not(:disabled) { background: color-mix(in srgb, var(--q-warn, #f59e0b) 16%, transparent); }
+.qbot-btn.qbot-ptMuteBtn.qbot-btnDanger { background: color-mix(in srgb, var(--q-err, #d54941) 7%, transparent); }
 .qbot-ptMutedCheck { min-width: 0; display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); cursor: pointer; }
-.qbot-ptMutedList { min-width: 0; display: flex; flex-direction: column; gap: 4px; max-height: 340px; overflow-y: auto; padding: 2px; }
-.qbot-ptMutedRow { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #fff); cursor: pointer; transition: border-color .15s ease, background .15s ease; }
-.qbot-ptMutedRow:hover { background: var(--dsw-alias-interactive-bg-hover, #f2f3f5); }
-.qbot-ptMutedRow.is-on { border-color: color-mix(in srgb, var(--q-business) 45%, transparent); background: color-mix(in srgb, var(--q-business) 6%, var(--dsw-alias-bg-layer-1, #fff)); }
-.qbot-ptMutedAvatar { flex: none; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--q-business); color: #fff; font-size: 12px; font-weight: 700; }
-.qbot-ptMutedWho { min-width: 0; flex: 1 1 90px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qbot-ptMutedExpire { flex: none; font-size: 12px; color: var(--dsw-alias-label-secondary, #646a73); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* 成员卡片墙：自适应多列，勾选态高亮。 */
+.qbot-ptMuteGrid { min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; padding: 2px; }
+.qbot-ptMuteCard { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
+.qbot-ptMuteCard:hover { border-color: color-mix(in srgb, var(--q-business) 40%, var(--dsw-alias-border-l2, #dfe1e5)); box-shadow: var(--q-shadow-1); }
+.qbot-ptMuteCard.is-on { border-color: color-mix(in srgb, var(--q-business) 55%, transparent); background: color-mix(in srgb, var(--q-business) 6%, var(--dsw-alias-bg-layer-1, #fff)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--q-business) 12%, transparent); }
+.qbot-ptMuteCardTop { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.qbot-ptMuteAvatar { flex: none; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9px; background: color-mix(in srgb, var(--q-business) 14%, transparent); color: var(--q-business); font-size: 12px; font-weight: 700; }
+.qbot-ptMuteCard.is-on .qbot-ptMuteAvatar { background: var(--q-business); color: #fff; }
+.qbot-ptMuteWho { min-width: 0; flex: 1 1 auto; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-ptMuteCardFoot { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.qbot-ptMuteExpire { min-width: 0; font-size: 12px; color: var(--dsw-alias-label-secondary, #646a73); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.qbot-ptMuteRemain { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warn-label, #b26a00)); background: color-mix(in srgb, var(--q-warn, #f59e0b) 12%, transparent); }
 .qbot-ptModLogEmpty .qbot-btn { margin-top: 4px; }
 .qbot-settingInput { height: 34px; padding: 0 12px; border: 1px solid var(--dsw-alias-border-l2, #e5e6eb); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #fff); font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary, #1f2329); box-sizing: border-box; min-width: 0; }
 .qbot-settingInput:focus { outline: none; border-color: var(--q-business); }
@@ -1002,6 +1046,11 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-ptModCfg { min-width: 0; padding: 8px 16px 0; }
 /* 审核配置的行距比「配置」页松一格：12px → 16px，密集表单不再挤成一坨 */
 .qbot-ptModCfg .qbot-settingRow { padding: 16px 0; }
+/* 审核配置 Hero 状态卡：与入群审批同一视觉语言，开启时整卡高亮 */
+.qbot-ptModCfg > .qbot-ptModHero { margin-bottom: 12px; }
+/* Hero 内的启用开关卡：跟主信息左右分列，窄屏换行铺满 */
+.qbot-ptModCfg > .qbot-ptModHero > .qbot-ptJaEnableCheck { flex: 0 0 auto; min-width: 180px; }
+@media (max-width: 560px) { .qbot-ptModCfg > .qbot-ptModHero > .qbot-ptJaEnableCheck { flex: 1 1 100%; } }
 .qbot-textarea { display: block; width: 100%; min-width: 0; min-height: 56px; max-height: 240px; padding: 8px 12px; border: 1px solid var(--dsw-alias-border-l2, #dfe1e5); border-radius: 8px; outline: none; resize: vertical; color: var(--dsw-alias-label-primary, #1f2329); background: var(--dsw-alias-bg-layer-1, #fff); font: inherit; font-size: 13px; line-height: 1.6; transition: border-color .16s ease, box-shadow .16s ease; }
 .qbot-textarea:focus { border-color: var(--q-business); box-shadow: 0 0 0 3px color-mix(in srgb, var(--q-business) 10%, transparent); }
 .qbot-textarea::placeholder { color: var(--dsw-alias-label-tertiary, #8f959e); font-family: inherit; }
@@ -1040,7 +1089,8 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 
 /* ── openid 可搜索下拉（归档会话候选）────────────────────────────────── */
 .qbot-idPicker { position: relative; min-width: 0; }
-.qbot-idPickerMenu { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; max-height: 240px; overflow-y: auto; padding: 4px; border: 1px solid var(--dsw-alias-border-l2, #e5e6eb); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: var(--q-shadow-2); }
+/* 菜单挂到 body 并用 fixed 定位，避免被卡片 / 滚动表单裁切；坐标由组件按输入框位置计算 */
+.qbot-idPickerMenu { position: fixed; z-index: 10020; box-sizing: border-box; max-height: 240px; overflow-y: auto; padding: 4px; border: 1px solid var(--dsw-alias-border-l2, #e5e6eb); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: var(--q-shadow-2); }
 .qbot-idPickerItem { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 8px 8px; border: 0; border-radius: 8px; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .qbot-idPickerItem:hover { background: var(--dsw-alias-bg-module-platform, #f2f3f5); }
 .qbot-idPickerItem.is-current { background: color-mix(in srgb, var(--q-business, #3370ff) 10%, transparent); }
@@ -1546,9 +1596,9 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 @container qbotpanel (max-width: 900px) { .qbot-ovFactsRow { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @container qbotpanel (max-width: 560px) { .qbot-ovFactsRow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* 概览 v2：6 个指标卡 → 趋势卡（含汇总条）→ 运行/配置双卡 → 群缓冲明细。
+/* 概览 v2：8 个指标卡 → 趋势卡（含汇总条）→ 运行/配置双卡 → 群缓冲明细。
    指标卡与普通卡片同规格（细边框 + 12 圆角），不再是一排裸数字。 */
-.qbot-ovPane .qbot-consoleMetricGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.qbot-ovPane .qbot-consoleMetricGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .qbot-ovPane .qbot-consoleMetric { padding: 16px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); }
 .qbot-consoleMetric[data-tone="success"] .qbot-consoleMetricValue { color: var(--q-ok); }
 .qbot-consoleMetric[data-tone="warning"] .qbot-consoleMetricValue { color: var(--q-warn); }
@@ -1559,6 +1609,130 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-ovCardHead strong { color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; font-weight: 700; }
 .qbot-ovCardFacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px 16px; }
 .qbot-ovHint { margin: 0; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; line-height: 1.6; }
+/* 群活跃排行：序号 + 名称（可省略）+ 范围标签 + 计数 */
+.qbot-ovRank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.qbot-ovRankRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.qbot-ovRankNo { flex: none; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--dsw-alias-bg-l2, #f2f3f5); color: var(--dsw-alias-label-secondary, #646a73); font-size: 11px; font-weight: 700; }
+.qbot-ovRankRow:first-child .qbot-ovRankNo { background: var(--qbot-blue, #3370ff); color: #fff; }
+.qbot-ovRankName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; }
+.qbot-ovRankTag { flex: none; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; }
+.qbot-ovRankCount { flex: none; color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; font-variant-numeric: tabular-nums; }
+.qbot-ovEmpty { padding: 8px 0; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; }
+/* 记忆管理：左会话列表 + 右条目详情 */
+/* 高度占满：外壳 flex 吃掉右栏剩余高度（与归档 embedShell 同款），内层两栏随高拉伸、各自内滚。
+   不写死像素高度——宿主给高度就撑满，宿主不给时 mainBody 自带 max-height 兜底。 */
+.qbot-memWrap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.qbot-memPane { display: flex; flex-direction: column; gap: 14px; min-width: 0; flex: 1 1 auto; min-height: 0; }
+.qbot-memHead h3 { margin: 0 0 2px; color: var(--dsw-alias-label-primary, #1f2329); font-size: 16px; font-weight: 700; }
+.qbot-memHead p { margin: 0 0 10px; }
+.qbot-memSearch input { width: 100%; max-width: 320px; }
+.qbot-memBody { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 12px; flex: 1 1 auto; min-height: 240px; }
+.qbot-memList, .qbot-memDetail { min-width: 0; min-height: 0; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); padding: 10px; }
+.qbot-memList { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+.qbot-memSections { display: flex; flex-direction: column; gap: 10px; flex: none; }
+.qbot-memSection { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.qbot-memSectionHead { display: flex; align-items: center; gap: 6px; padding: 2px 10px; font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.qbot-memSectionCount { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.qbot-memScopeTag { flex: none; padding: 1px 6px; border-radius: 4px; background: var(--qbot-blue-a10, rgba(51, 112, 255, 0.1)); color: var(--qbot-blue, #3370ff); font-size: 10px; line-height: 1.6; white-space: nowrap; }
+.qbot-memChatRow { display: flex; align-items: center; gap: 4px; width: 100%; padding: 2px 4px 2px 0; border-radius: 8px; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-memChatRow:hover { background: var(--dsw-alias-bg-l2, #f2f3f5); }
+.qbot-memChatRow.is-active { background: var(--qbot-blue-a10, rgba(51, 112, 255, 0.1)); color: var(--qbot-blue, #3370ff); }
+.qbot-memChatMain { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 6px 6px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; text-align: left; color: inherit; font: inherit; }
+.qbot-memChatRename { flex: none; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 13px; line-height: 1; cursor: pointer; opacity: 0; }
+.qbot-memChatRow:hover .qbot-memChatRename, .qbot-memChatRow.is-active .qbot-memChatRename { opacity: 1; }
+.qbot-memChatRename:hover { background: var(--dsw-alias-bg-l2, #f2f3f5); color: var(--qbot-blue, #3370ff); }
+.qbot-memChatRow.is-renaming { gap: 4px; padding: 4px; }
+.qbot-memRenameInput { flex: 1 1 auto; min-width: 0; font-size: 12px; }
+.qbot-memRenameBtn { flex: none; padding: 3px 8px; font-size: 11px; }
+.qbot-memChatName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.qbot-memChatCount { flex: none; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); font-variant-numeric: tabular-nums; }
+.qbot-memDetail { display: flex; flex-direction: column; }
+.qbot-memDetailInner { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; }
+.qbot-memDetailHead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: none; }
+.qbot-memDetailHead strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.qbot-memDetailOps { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
+.qbot-memDetailBody { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
+.qbot-memEntries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.qbot-memEntry { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 8px; }
+.qbot-memEntry.is-editing { display: block; border-color: var(--qbot-blue, #3370ff); }
+.qbot-memEntryText { flex: 1 1 auto; min-width: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-primary, #1f2329); overflow-wrap: anywhere; }
+.qbot-memEntryOps { flex: none; display: flex; gap: 2px; }
+.qbot-memEntryEdit { flex: none; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 14px; line-height: 1; cursor: pointer; }
+.qbot-memEntryEdit:hover { background: var(--qbot-blue-a10, rgba(51, 112, 255, 0.1)); color: var(--qbot-blue, #3370ff); }
+.qbot-memEntryDel { flex: none; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 18px; line-height: 1; cursor: pointer; }
+.qbot-memEntryDel:hover { background: var(--q-err-a10, rgba(245, 63, 63, 0.1)); color: var(--q-err, #f53f3f); }
+.qbot-memEditor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.qbot-memEditor textarea { width: 100%; resize: vertical; font-size: 12px; }
+.qbot-memEditorFoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qbot-memEditorFoot .qbot-ovHint { flex: 1 1 auto; min-width: 0; font-size: 11px; }
+.qbot-memEditorFoot .qbot-btnPrimary { margin-left: auto; }
+@container qbotpanel (max-width: 720px) {
+  .qbot-memBody { grid-template-columns: minmax(0, 1fr); }
+}
+/* 关键词自动回复（按群）：Hero + 触发→回复卡片 */
+.qbot-arPane { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.qbot-arHero { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); }
+.qbot-arHero.is-on { border-color: color-mix(in srgb, var(--qbot-blue, #3370ff) 40%, transparent); }
+.qbot-arHeroIcon { flex: none; width: 30px; height: 30px; display: inline-grid; place-items: center; border-radius: 9px; background: color-mix(in srgb, var(--qbot-blue, #3370ff) 12%, transparent); color: var(--qbot-blue, #3370ff); font-size: 16px; font-weight: 700; }
+.qbot-arHeroMain { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.qbot-arHeroTitle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.qbot-arHeroTitle h3 { margin: 0; color: var(--dsw-alias-label-primary, #1f2329); font-size: 15px; font-weight: 700; }
+.qbot-arHeroStat { padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--qbot-blue, #3370ff); background: color-mix(in srgb, var(--qbot-blue, #3370ff) 10%, transparent); white-space: nowrap; }
+.qbot-arHero p { margin: 0; }
+.qbot-arScopeHint { font-size: 12px; color: var(--dsw-alias-label-secondary, #646a73); overflow-wrap: anywhere; }
+.qbot-arList { display: flex; flex-direction: column; gap: 10px; }
+.qbot-arCard { border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); padding: 12px 16px; }
+.qbot-arListCard { display: flex; flex-direction: column; gap: 8px; }
+.qbot-arListCard .qbot-arOps { align-self: center; }
+.qbot-arCard.is-editing { border-color: color-mix(in srgb, var(--qbot-blue, #3370ff) 45%, transparent); }
+.qbot-arTextBtn { flex: none; height: 26px; padding: 0 9px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary, #646a73); font-size: 12px; cursor: pointer; }
+.qbot-arTextBtn:hover { background: var(--dsw-alias-bg-l2, #f2f3f5); color: var(--qbot-blue, #3370ff); }
+.qbot-arViewLines { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.qbot-arCardHead { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.qbot-arCardHead strong { color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; }
+.qbot-arOrder { flex: none; min-width: 24px; height: 22px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--qbot-blue, #3370ff); color: #fff; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.qbot-arMatchChip { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--dsw-alias-bg-module-platform, #f7f8fa); color: var(--dsw-alias-label-secondary, #646a73); font-size: 11px; }
+.qbot-arOps { margin-left: auto; display: flex; gap: 4px; }
+.qbot-arIconBtn { width: 26px; height: 26px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary, #646a73); font-size: 14px; cursor: pointer; }
+.qbot-arIconBtn:hover:not(:disabled) { background: var(--dsw-alias-bg-l2, #f2f3f5); }
+.qbot-arIconBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+.qbot-arIconBtn.qbot-arDel:hover { background: var(--q-err-a10, rgba(245, 63, 63, 0.1)); color: var(--q-err, #f53f3f); }
+.qbot-arFlow { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: start; gap: 8px; }
+.qbot-arStep { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.qbot-arStepTag { align-self: flex-start; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--qbot-blue, #3370ff) 10%, transparent); color: var(--qbot-blue, #3370ff); font-size: 11px; font-weight: 600; }
+.qbot-arStepThen .qbot-arStepTag { background: var(--dsw-alias-bg-module-platform, #f7f8fa); color: var(--dsw-alias-label-secondary, #646a73); }
+.qbot-arStepFields { display: grid; grid-template-columns: minmax(0, 1fr) 108px; gap: 8px; min-width: 0; }
+.qbot-arArrow { align-self: center; text-align: center; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 16px; }
+.qbot-arField { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.qbot-arField > span { color: var(--dsw-alias-label-secondary, #646a73); font-size: 12px; }
+.qbot-arEmpty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; border: 1px dashed var(--dsw-alias-border-l2, #e5e6eb); border-radius: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; text-align: center; }
+.qbot-arEmptyIcon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: color-mix(in srgb, var(--qbot-blue, #3370ff) 10%, transparent); color: var(--qbot-blue, #3370ff); font-size: 18px; }
+.qbot-arEmpty strong { color: var(--dsw-alias-label-secondary, #646a73); font-weight: 500; }
+.qbot-arFooter { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.qbot-arAddIcon { margin-right: 4px; font-size: 15px; line-height: 1; }
+.qbot-arFooter .qbot-btnPrimary { margin-left: auto; }
+
+/* ── 关键词回复：与处罚记录同款 3D 轮播卡片 ──
+   复用 qbot-ptModStage / StageTrack / Card / Arrow 的定位与拖拽机制，
+   这里只覆盖规则卡专属的尺寸、编辑态高亮与内容排版。 */
+.qbot-arStage { margin-top: 4px; }
+.qbot-arStageCard { padding: 14px; gap: 12px; }
+.qbot-arStageCard.qbot-ptModCard.is-editing {
+  border-color: color-mix(in srgb, var(--qbot-blue, #3370ff) 50%, transparent);
+  background: color-mix(in srgb, var(--qbot-blue, #3370ff) 3%, var(--dsw-alias-bg-layer-1, #fff));
+}
+.qbot-arStageCard .qbot-arOps { align-self: center; }
+/* 卡片窄（312px）：编辑表单改单列纵向堆叠，读态内容行留出呼吸感。 */
+.qbot-arStageCard .qbot-arFlow,
+.qbot-arStageCard .qbot-arStepFields { grid-template-columns: minmax(0, 1fr); }
+.qbot-arStageCard .qbot-arArrow { display: none; }
+.qbot-arStageCard .qbot-arFlow { gap: 12px; }
+.qbot-arStageCard .qbot-arViewLines { gap: 10px; margin-top: 2px; }
+@container qbotpanel (max-width: 560px) {
+  .qbot-arFlow { grid-template-columns: minmax(0, 1fr); }
+  .qbot-arArrow { display: none; }
+  .qbot-arStepFields { grid-template-columns: minmax(0, 1fr); }
+}
 @container qbotpanel (max-width: 900px) {
   .qbot-ovPane .qbot-consoleMetricGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .qbot-ovChartStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2267,10 +2441,10 @@ select.qbot-input {
 .qbot-settingDesc { line-height: 1.6; }
 .qbot-settingControl { gap: 8px; }
 
-/* 配置页的横向留白：分组标题与行内容左右各让 12px，文字不再贴着页面边；
+/* 配置页横向留白：分组标题顶格，配置项相对标题往右缩进 2 个汉字（约 26px），形成层级。
    行分隔线仍是整行贯通的（border-top 在 padding 之外照旧）。 */
-.qbot-moreGroup .qbot-moreGroupHead { padding: 12px 12px 4px; gap: 10px; }
-.qbot-moreGroup .qbot-settingRow { padding: 16px 12px; }
+.qbot-moreGroup .qbot-moreGroupHead { padding: 12px 0 4px; gap: 10px; }
+.qbot-moreGroup .qbot-settingRow { padding: 16px 0 16px 26px; }
 .qbot-moreGroup .qbot-settingRow:first-child { padding-top: 8px; }
 /* 分组标题加粗高亮：比下面的说明高一档（14 / 600 / 主文字色），别和说明糊在一起 */
 .qbot-moreGroupHead strong {
@@ -2541,4 +2715,388 @@ select.qbot-input {
 }
 .qbot-schedGenNotice .qbot-schedGenBar { flex: 1 1 auto; min-width: 80px; }
 .qbot-schedGenNotice > span { flex: none; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   定时消息 · 按群分组重排版（2026-12-21）
+   概览条 + 搜索/视图切换 + 按会话分组的任务卡 + 跨群复制弹窗。
+   宽度响应走 schedgroup 容器查询（面板宽度变化才触发，视口 @media 不触发）。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* 列表主体：概览 / 工具栏吸顶，仅卡片区随整页滚动。
+   注意：父级 .qbot-modalListScroll 是定高 flex 列 + overflow:auto，直接子元素必须 flex:none，
+   否则会被压扁、滚动条出不来（项目已知坑）。 */
+.qbot-schedListBody { flex: none; min-width: 0; display: flex; flex-direction: column; gap: 16px; padding-top: 12px; }
+
+/* 概览统计：四个数字卡。auto-fit 让它按实际宽度自然折行，不依赖容器查询祖先。 */
+.qbot-schedOverview { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; }
+.qbot-schedStat {
+  position: relative; overflow: hidden; box-sizing: border-box;
+  min-width: 0; display: flex; flex-direction: column; gap: 8px;
+  padding: 14px 14px 13px; border: 1px solid var(--q-line-1); border-radius: var(--q-r-md);
+  background: var(--q-bg-1); box-shadow: var(--q-shadow-1);
+}
+/* 顶部状态色条：总数中性、启用绿、今日蓝、需关注红，给四张卡一点色彩层次。 */
+.qbot-schedStat::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px;
+  background: var(--q-line-3);
+}
+.qbot-schedStat.is-ok::before { background: var(--q-ok); }
+.qbot-schedStat.is-info::before { background: var(--q-business); }
+.qbot-schedStat.is-warn::before { background: var(--q-err); }
+.qbot-schedStatLabel { min-width: 0; color: var(--q-fg-3); font: var(--q-fs-12); overflow-wrap: anywhere; }
+.qbot-schedStatValue { min-width: 0; color: var(--q-fg-1); font: var(--q-fs-24); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.qbot-schedStat.is-ok .qbot-schedStatValue { color: var(--q-ok); }
+.qbot-schedStat.is-info .qbot-schedStatValue { color: var(--q-business); }
+.qbot-schedStat.is-warn .qbot-schedStatValue { color: var(--q-err); }
+
+/* 搜索 + 视图切换：独立浅底圆角条，不再复用面板工具栏的 sticky 灰底。 */
+.qbot-schedFilterBar {
+  min-width: 0; display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  padding: 8px 10px; border: 1px solid var(--q-line-1); border-radius: var(--q-r-md);
+  background: var(--q-bg-subtle);
+}
+.qbot-schedSearch {
+  flex: 1 1 auto; min-width: 0; box-sizing: border-box;
+  height: 34px; padding: 0 12px;
+  border: 1px solid var(--q-line-2); border-radius: var(--q-r-sm);
+  background: var(--q-bg-1); color: var(--q-fg-1); font: var(--q-fs-13);
+}
+.qbot-schedSearch::placeholder { color: var(--q-fg-4); }
+.qbot-schedSearch:focus { outline: none; border-color: var(--q-business); box-shadow: 0 0 0 3px color-mix(in srgb, var(--q-business) 12%, transparent); }
+.qbot-schedViewSeg { flex: none; display: inline-flex; align-items: center; padding: 2px; border-radius: var(--q-r-sm); background: var(--q-hover); }
+.qbot-schedViewSeg .qbot-segBtn { flex: none; }
+
+/* 分组头：群头像 + 群名 + 条数徽标。沿用 .qbot-schedGroupTitle::after 的右侧分隔线。 */
+.qbot-schedGroupAvatar {
+  flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px;
+  border-radius: 6px; font-size: 11px; font-weight: 600; letter-spacing: 0;
+  color: var(--q-business); background: color-mix(in srgb, var(--q-business) 14%, transparent);
+}
+.qbot-schedGroupAvatar[data-scope="c2c"] { color: var(--q-fg-2); background: var(--q-hover); }
+.qbot-schedGroupName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 任务卡墙：CSS Grid 自适应列，宽屏 2 列、窄屏 1 列，列宽下限 250px。
+   auto-fill 按容器实际宽度折行，不依赖视口断点（面板内可靠）。 */
+.qbot-schedCards {
+  min-width: 0; display: grid; gap: 12px; padding: 4px 8px 2px;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+}
+
+/* 单张任务卡：纵向三区——顶部(head) / 内容(main) / 底部(ops)。
+   内容区 flex:1 撑开，让同排卡片等高；整卡有浅底 + 细边 + 圆角，弱化按钮描边。 */
+.qbot-schedCard {
+  min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 10px;
+  box-sizing: border-box; padding: 14px; border: 1px solid var(--q-line-2); border-radius: 10px;
+  background: var(--q-bg-1); transition: background .14s ease, border-color .14s ease;
+}
+.qbot-schedCard:hover { background: var(--q-card-hover); border-color: var(--q-line-3); }
+.qbot-schedCard.is-disabled { opacity: .6; }
+.qbot-schedCard.is-failed { border-color: color-mix(in srgb, var(--q-err) 45%, var(--q-line-2)); }
+.qbot-schedCard.is-failed:hover { border-color: var(--q-err); }
+
+/* 顶部：触发时刻 + 类型徽标（左），状态徽标（右）。 */
+.qbot-schedCardHead { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.qbot-schedWhen { min-width: 0; display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qbot-schedWhenBig {
+  flex: none; color: var(--q-fg-1); font: var(--q-fs-16); font-weight: 600;
+  font-variant-numeric: tabular-nums; line-height: 1.1;
+}
+.qbot-schedWhenKind {
+  flex: none; max-width: 100%; padding: 1px 8px; border-radius: 999px;
+  color: var(--q-business); background: color-mix(in srgb, var(--q-business) 12%, transparent);
+  font: var(--q-fs-11); line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.qbot-schedWhenKind[data-type="at"] { color: var(--q-warn); background: color-mix(in srgb, var(--q-warn) 14%, transparent); }
+.qbot-schedWhenKind[data-type="interval"] { color: var(--q-ok); background: color-mix(in srgb, var(--q-ok) 14%, transparent); }
+.qbot-schedCardHead .qbot-schedTop { flex: none; justify-content: flex-end; min-height: 0; }
+
+/* 中部：内容 + 元信息，flex:1 撑开卡片高度。 */
+.qbot-schedCardMain { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.qbot-schedCardMain .qbot-schedContent { font: var(--q-fs-13); font-weight: 500; }
+.qbot-schedCardMain .qbot-schedMeta { gap: 4px 12px; margin-top: auto; padding-top: 8px; border-top: .5px solid var(--q-line-1); }
+/* 元信息高亮：群归属用蓝、来源用琥珀，两个字段一眼区分。 */
+.qbot-schedMetaChat,
+.qbot-schedMetaSource {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 1px 7px; border-radius: var(--q-r-xs);
+  font: var(--q-fs-11); font-weight: 500; line-height: 16px;
+}
+.qbot-schedMetaChat {
+  color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent);
+}
+.qbot-schedMetaSource {
+  color: var(--dsw-alias-state-warn-label, #b26a00); background: color-mix(in srgb, var(--q-warn) 12%, transparent);
+}
+.qbot-schedCopy { color: var(--q-business); }
+.qbot-schedCard .qbot-schedDivider { display: none; }
+
+/* 底部：操作区整行铺开、左对齐、可换行；按钮弱化描边。 */
+.qbot-schedCard .qbot-schedOps {
+  width: 100%; margin-left: 0; justify-content: flex-start; align-self: auto;
+  padding-top: 10px; border-top: .5px solid var(--q-line-1); gap: 6px;
+}
+.qbot-schedCard .qbot-schedOps .qbot-btn {
+  min-height: 26px; padding: 4px 10px; border-color: transparent;
+  background: var(--q-bg-subtle); border-radius: 6px;
+}
+.qbot-schedCard .qbot-schedOps .qbot-btn:hover { border-color: var(--q-line-3); }
+.qbot-schedCard .qbot-schedOps .qbot-btnDanger { color: var(--q-err); background: color-mix(in srgb, var(--q-err) 8%, transparent); }
+.qbot-schedCard .qbot-schedOps .qbot-btnDanger:hover { border-color: color-mix(in srgb, var(--q-err) 40%, transparent); }
+/* 三点「更多操作」按钮：推到操作区最右，与外露的查看/编辑分隔感。 */
+.qbot-schedMoreBtn { flex: none; margin-left: auto; min-width: 30px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 6px; background: var(--q-bg-subtle); color: var(--dsw-alias-label-secondary, #646a73); font-size: 16px; line-height: 1; cursor: pointer; }
+.qbot-schedMoreBtn:hover, .qbot-schedMoreBtn.is-on { background: var(--q-hover); color: var(--q-business); border-color: var(--q-line-3); }
+/* 三点菜单：fixed 挂到 body，右对齐按钮，避免被卡片 overflow 裁切。 */
+.qbot-schedOpsMenu { position: fixed; z-index: 200; min-width: 132px; display: flex; flex-direction: column; gap: 2px; padding: 5px; border: 1px solid var(--q-line-2, var(--dsw-alias-border-l2, #e5e6eb)); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: var(--q-shadow-2, 0 6px 20px rgba(0, 0, 0, .14)); transform: translateX(-100%); }
+.qbot-schedOpsItem { min-width: 0; padding: 7px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary, #1f2329); font: inherit; font-size: 12px; text-align: left; white-space: nowrap; cursor: pointer; }
+.qbot-schedOpsItem:hover { background: var(--q-hover, var(--dsw-alias-interactive-bg-hover, #eef0f3)); }
+.qbot-schedOpsItem.is-danger { color: var(--q-err, #d54941); }
+.qbot-schedOpsItem.is-danger:hover { background: color-mix(in srgb, var(--q-err, #d54941) 8%, transparent); }
+.qbot-schedOpsSep { height: 1px; margin: 3px 4px; background: var(--q-line-1, var(--dsw-alias-border-l1, #eef0f3)); }
+
+/* 内容折叠：默认 4 行，点击整块或「展开全文」切换。
+   max-height 兜底老内核不认 line-clamp 的情况；pre-wrap 保留任务指令里的换行。 */
+.qbot-schedContent.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  max-height: 84px;
+}
+.qbot-schedContent.is-toggleable { cursor: pointer; border-radius: 4px; transition: color .14s ease; }
+.qbot-schedContent.is-toggleable:hover { color: var(--q-business); }
+.qbot-schedContentToggle {
+  align-self: flex-start; flex: none;
+  padding: 0; border: 0; background: none;
+  color: var(--q-business); font: var(--q-fs-12); cursor: pointer;
+}
+.qbot-schedContentToggle:hover { text-decoration: underline; }
+.qbot-schedContentToggle:focus-visible { outline: 2px solid color-mix(in srgb, var(--q-business) 55%, transparent); outline-offset: 2px; }
+
+/* cron 表达式较长：中等字号 + 允许换行，避免撑宽顶部行。 */
+.qbot-schedWhenBig[data-type="cron"] {
+  font: var(--q-fs-14); line-height: 1.2; overflow-wrap: anywhere; max-width: 100%;
+}
+
+/* ── 任务内容全文弹窗（点「展开全文」打开） ── */
+.qbot-schedContentDialog { width: min(620px, 100%); height: min(72vh, 600px); }
+.qbot-schedContentDialogBody {
+  gap: 12px; padding: 16px 20px;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+}
+.qbot-schedContentFull {
+  min-width: 0; box-sizing: border-box;
+  padding: 14px 16px; border: 1px solid var(--q-line-1); border-radius: var(--q-r-sm);
+  background: var(--q-bg-subtle); color: var(--q-fg-1); font: var(--q-fs-14); line-height: 1.7;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+/* footer 与内容区左右对齐（20px），顶部加分隔线，底部间距收小。 */
+.qbot-schedContentDialog .qbot-modalFoot {
+  padding: 12px 20px 16px; border-top: .5px solid var(--q-line-1);
+}
+
+/* ── 跨群复制弹窗 ── */
+.qbot-schedCopyDialog { width: min(560px, 100%); height: min(76vh, 640px); }
+/* 弹窗 body 必须可滚动：否则源任务超长内容会把目标群区域挤出可视区（本项目已知坑）。 */
+.qbot-schedCopyBody {
+  gap: 14px; padding: 4px 20px 12px;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+}
+.qbot-schedCopySource { min-width: 0; flex: none; display: flex; flex-direction: column; gap: 8px; }
+.qbot-schedCopySectionLabel { color: var(--q-fg-3); font: var(--q-fs-12); }
+.qbot-schedCopySourceCard {
+  min-width: 0; display: flex; align-items: flex-start; gap: 12px;
+  padding: 10px 12px; border: 1px solid var(--q-line-1); border-radius: var(--q-r-sm);
+  background: var(--q-bg-subtle);
+}
+.qbot-schedCopySourceCard .qbot-schedWhenBig { flex: none; width: 60px; text-align: center; font-size: 15px; }
+.qbot-schedCopySourceCard .qbot-schedContent.is-clamped { -webkit-line-clamp: 3; line-clamp: 3; max-height: 63px; }
+.qbot-schedCopySourceInfo { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.qbot-schedCopySummary { flex: none; }
+.qbot-schedCopyTargets { min-width: 0; flex: 1 1 auto; min-height: 160px; display: flex; flex-direction: column; gap: 8px; }
+.qbot-schedCopyTargetsHead { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.qbot-schedCopyTargetsHead strong { color: var(--q-fg-1); font: var(--q-fs-13); font-weight: 600; }
+.qbot-schedCopyTargetActions { flex: none; display: flex; gap: 6px; }
+.qbot-schedCopyTargets > .qbot-schedSearch { flex: none; }
+.qbot-schedCopyList { flex: 1 1 auto; min-height: 120px; max-height: 260px; gap: 6px; overflow-y: auto; overscroll-behavior: contain; }
+.qbot-schedCopyRow {
+  flex: none; min-width: 0; display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  padding: 8px 10px; border: 1px solid var(--q-line-2); border-radius: var(--q-r-sm);
+  background: var(--q-bg-1); color: var(--q-fg-1); font: inherit; text-align: left; cursor: pointer;
+}
+.qbot-schedCopyRow:hover:not(:disabled) { background: var(--q-hover); }
+.qbot-schedCopyRow.is-checked { border-color: var(--q-business); background: color-mix(in srgb, var(--q-business) 8%, var(--q-bg-1)); }
+.qbot-schedCopyRow.is-source { opacity: .55; cursor: default; }
+.qbot-schedCopyCheck { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border: 1px solid var(--q-line-3); border-radius: 4px; font-size: 11px; color: #fff; }
+.qbot-schedCopyRow.is-checked .qbot-schedCopyCheck { border-color: var(--q-business); background: var(--q-business); }
+.qbot-schedCopyRowName { flex: 1 1 auto; min-width: 0; font: var(--q-fs-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-schedCopyTag { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--q-bg-subtle); color: var(--q-fg-3); font: var(--q-fs-11); line-height: 16px; }
+
+/* ── 新增/编辑表单：三张卡片居中 + 左侧竖向步骤条 ──
+   覆盖全局把 .qbot-schedSection 扁平化的规则（1922 行的 border:0 / shadow:none）。 */
+.qbot-schedForm { gap: 16px; width: 100%; max-width: 680px; margin-inline: auto; }
+.qbot-schedStep { min-width: 0; display: flex; align-items: stretch; gap: 14px; }
+
+/* 竖向步骤条：编号圆点 + 连接线（圆点用 counter 自动编号，中英文顺序一致）。 */
+.qbot-schedStepRail { flex: none; position: relative; width: 28px; }
+.qbot-schedStepRail::before {
+  counter-increment: qbot-schedStep; content: counter(qbot-schedStep);
+  position: absolute; top: 12px; left: 2px; z-index: 1;
+  width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; box-sizing: border-box;
+  background: var(--q-business); color: #fff;
+  font-size: 13px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--q-business) 12%, transparent);
+}
+.qbot-schedStep:not(:last-child) .qbot-schedStepRail::after {
+  content: ""; position: absolute; left: 13px; top: 40px; bottom: -28px;
+  width: 2px; border-radius: 2px;
+  background: color-mix(in srgb, var(--q-business) 30%, var(--q-line-2));
+}
+
+.qbot-schedForm .qbot-schedSection {
+  flex: 1 1 auto; min-width: 0;
+  border: 1px solid var(--q-line-2); border-radius: var(--q-r-md);
+  background: var(--q-bg-1); box-shadow: var(--q-shadow-1);
+  padding: 0; overflow: hidden;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.qbot-schedForm .qbot-schedSection:focus-within {
+  border-color: color-mix(in srgb, var(--q-business) 42%, var(--q-line-2));
+  box-shadow: var(--q-shadow-2);
+}
+.qbot-schedForm .qbot-schedSectionHead {
+  align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 12px 16px; border-bottom: .5px solid var(--q-line-1); border-radius: 0;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--q-business) 8%, var(--q-bg-1)), var(--q-bg-1) 76%);
+}
+.qbot-schedForm .qbot-schedSectionTitle { font: var(--q-fs-14); font-weight: 600; color: var(--q-fg-1); }
+.qbot-schedForm .qbot-schedSectionDesc { flex: 1 1 100%; margin: 0; padding-left: 0; font: var(--q-fs-12); color: var(--q-fg-3); }
+.qbot-schedForm .qbot-schedSectionBody { padding: 16px; gap: 14px; }
+
+/* ── 编辑/新增表单底部操作栏贴底 ──
+   工作台面板 / 设置页两种形态下，操作栏都贴滚动容器底部并收紧底部留白，
+   消除按钮行下方的空隙（全局 .qbot-modalFoot 的 padding-bottom:24px 是空隙来源）。 */
+.qbot-schedRoot .qbot-schedEditFoot {
+  position: sticky; bottom: 0; z-index: 3;
+  padding: 12px var(--qbot-gutter, 20px);
+  background: var(--q-bg-1);
+  border-top: .5px solid var(--q-line-2);
+}
+
+/* ── 按群配置：Hero 概览 + 群覆盖卡片墙 ── */
+.qbot-overridePage { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.qbot-overrideHero { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 16px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: var(--q-shadow-2); }
+.qbot-overrideHero.is-on { border-color: color-mix(in srgb, var(--q-business) 32%, transparent); background: linear-gradient(120deg, color-mix(in srgb, var(--q-business) 8%, var(--dsw-alias-bg-layer-1, #fff)), var(--dsw-alias-bg-layer-1, #fff) 72%); }
+.qbot-overrideHeroMain { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.qbot-overrideHeroTitle { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.qbot-overrideHeroTitle > strong { font-size: 13px; font-weight: 700; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-overrideHeroIcon { flex: none; width: 28px; height: 28px; display: inline-grid; place-items: center; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover, #f2f3f5); color: var(--dsw-alias-label-secondary, #646a73); font-size: 16px; font-weight: 700; }
+.qbot-overrideHero.is-on .qbot-overrideHeroIcon { background: var(--q-business); color: #fff; }
+.qbot-overrideHeroDesc { min-width: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #646a73); overflow-wrap: anywhere; }
+.qbot-overrideHeroSide { min-width: 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.qbot-overrideHeroStat { display: inline-flex; padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qbot-overrideAddIcon { margin-right: 4px; font-size: 14px; line-height: 1; font-weight: 700; }
+.qbot-overrideGrid { min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.qbot-overrideCard { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); transition: border-color .15s ease, box-shadow .15s ease; }
+.qbot-overrideCard:hover { border-color: color-mix(in srgb, var(--q-business) 40%, var(--dsw-alias-border-l2, #dfe1e5)); box-shadow: var(--q-shadow-1); }
+.qbot-overrideCardTop { min-width: 0; display: flex; align-items: center; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.qbot-overrideCardIcon { flex: none; width: 26px; height: 26px; display: inline-grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--q-business) 14%, transparent); color: var(--q-business); font-size: 13px; font-weight: 700; }
+.qbot-overrideCardWho { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.qbot-overrideCardName { min-width: 0; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-overrideCardId { min-width: 0; font-size: 11px; font-weight: 400; color: var(--dsw-alias-label-tertiary, #8f959e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-overrideCardOps { flex: none; display: flex; align-items: center; gap: 6px; }
+.qbot-btn.qbot-overrideCardBtn { min-width: 0; height: 28px; padding: 0 10px; font-size: 12px; }
+.qbot-overrideCardChips { min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.qbot-overrideChip { display: inline-flex; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--q-business) 22%, transparent); border-radius: 6px; font-size: 12px; line-height: 1.4; color: var(--q-business); background: color-mix(in srgb, var(--q-business) 7%, transparent); }
+.qbot-overrideChip.is-none { color: var(--dsw-alias-label-tertiary, #8f959e); border-color: var(--dsw-alias-border-l1, #eef0f3); background: var(--dsw-alias-bg-layer-2, #f7f8fa); }
+.qbot-overrideEmpty { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 36px 16px; border: 1px dashed var(--dsw-alias-border-l2, #e5e6eb); border-radius: 12px; text-align: center; }
+.qbot-overrideEmptyIcon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); font-size: 18px; font-weight: 700; }
+.qbot-overrideEmpty strong { font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.qbot-overrideFoot { min-width: 0; }
+
+/* ── 消息归档：顶部统计 Hero + 分组计数 + 语义色操作按钮 + 空态 ── */
+.qbot-archHeadMain { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.qbot-archHeadTitle { min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qbot-archHeadIcon { flex: none; width: 26px; height: 26px; display: inline-grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--q-business) 14%, transparent); color: var(--q-business); font-size: 15px; font-weight: 700; }
+.qbot-archHeadStats { min-width: 0; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: 4px; }
+.qbot-archHeadStats > span { display: inline-flex; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary, #646a73); background: var(--dsw-alias-bg-module-platform, #f7f8fa); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qbot-archHeadStats > span:first-child { color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); }
+.qbot-convSectionTitle { gap: 6px; align-items: center; }
+.qbot-convSectionIcon { flex: none; width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 5px; background: color-mix(in srgb, var(--q-business) 12%, transparent); color: var(--q-business); font-size: 11px; }
+.qbot-convSectionCount { flex: none; min-width: 18px; height: 16px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--dsw-alias-bg-module-platform, #f7f8fa); color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.qbot-btn.qbot-archActBtn { height: 30px; min-width: 0; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.qbot-btn.qbot-archActBtn.qbot-btnDanger { background: color-mix(in srgb, var(--q-err, #d54941) 7%, transparent); }
+.qbot-archPickEmpty { min-width: 0; max-width: 360px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 32px 28px; border: 1px dashed var(--dsw-alias-border-l2, #e5e6eb); border-radius: 14px; text-align: center; }
+.qbot-archPickEmptyIcon { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 13px; background: color-mix(in srgb, var(--q-business) 10%, transparent); color: var(--q-business); font-size: 22px; }
+.qbot-archPickEmpty strong { font-size: 14px; font-weight: 700; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-archPickEmpty > span:last-child { font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-tertiary, #8f959e); overflow-wrap: anywhere; }
+
+/* ── 群规审核：左群列表 + 右内容 两列布局（嵌入控制台） ── */
+.qbot-ptContent.is-twoCol { padding: 0; display: flex; overflow: hidden; min-height: 0; margin-top: -10px; }
+.qbot-ptModTwoCol { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
+.qbot-ptModRail { flex: none; width: 216px; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px 10px; border-right: 1px solid var(--dsw-alias-border-l1, #eef0f3); background: transparent; overflow: hidden; }
+.qbot-ptModRailHead { flex: none; display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
+.qbot-ptModRailIcon { flex: none; font-size: 14px; color: var(--q-business); }
+.qbot-ptModRailHead strong { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; color: var(--dsw-alias-label-primary, #1f2329); }
+.qbot-ptModRailCount { flex: none; min-width: 18px; height: 16px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.qbot-ptModRailSearch { flex: none; width: 100%; min-width: 0; box-sizing: border-box; }
+.qbot-ptModRailList { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; overscroll-behavior: contain; padding: 2px; }
+.qbot-ptModRailItem { flex: none; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.qbot-ptModRailItem:hover { background: var(--dsw-alias-interactive-bg-hover, #eef0f3); }
+.qbot-ptModRailItem.is-on { border-color: color-mix(in srgb, var(--q-business) 40%, transparent); background: var(--dsw-alias-bg-layer-1, #fff); }
+.qbot-ptModRailAvatar { flex: none; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9px; background: var(--dsw-alias-bg-module-platform, #eef0f3); color: var(--dsw-alias-label-secondary, #646a73); font-size: 13px; font-weight: 700; }
+.qbot-ptModRailItem.is-on .qbot-ptModRailAvatar { background: var(--q-business); color: #fff; }
+.qbot-ptModRailText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qbot-ptModRailName { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-ptModRailItem.is-on .qbot-ptModRailName { color: var(--q-business); }
+.qbot-ptModRailId { font-size: 10px; color: var(--dsw-alias-label-tertiary, #8f959e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qbot-ptModRailEmpty { padding: 20px 8px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); text-align: center; }
+.qbot-ptModMain { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 0 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
+/* 权限条 + tab 栏吸顶：容器不再留顶部 padding，sticky 从最顶部开始、自身补足留白，
+   彻底消除容器顶部那段盖不住的裸露区（滚动内容曾从那里透出）。左右用负 margin 铺满贴边。 */
+.qbot-ptModSticky {
+  position: sticky; top: 0; z-index: 6; flex: none;
+  display: flex; flex-direction: column; gap: 12px;
+  margin: 0 -20px; padding: 6px 20px 8px;
+  background: var(--q-bg-1);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--q-fg-1) 6%, transparent);
+}
+
+/* ── 群规审核配置：与定时消息编辑表单同款「竖向步骤条 + 卡片」 ──
+   复用 qbot-schedForm / qbot-schedStep / qbot-schedSection 全套结构，
+   这里只做审核页专属的铺满、控件铺满与沉底保存栏。 */
+.qbot-ptModCfg > .qbot-schedForm { width: 100%; min-width: 0; max-width: none; margin-inline: 0; padding: 0; gap: 16px; }
+.qbot-ptModCfg > .qbot-schedForm .qbot-schedSectionBody { padding: 16px; gap: 16px; }
+/* 卡片内的审核控件一律铺满当前列，右边缘对齐 */
+.qbot-ptModCfg .qbot-schedSectionBody .qbot-settingInput,
+.qbot-ptModCfg .qbot-schedSectionBody .qbot-textarea,
+.qbot-ptModCfg .qbot-schedSectionBody .qbot-settingSelect { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.qbot-ptModCfg .qbot-schedSectionBody .qbot-ptDurRange { width: 100%; }
+.qbot-ptModCfg .qbot-schedSectionBody .qbot-ptGrid { gap: 12px; }
+/* 保存栏沉底：滚到哪都能点，与定时消息编辑表单的操作条一致 */
+.qbot-ptModFormFoot {
+  position: sticky; bottom: 0; z-index: 3;
+  display: flex; justify-content: flex-end;
+  width: 100%; min-width: 0; box-sizing: border-box;
+  padding: 12px 0 0; margin-top: 2px;
+  background: var(--q-bg-1);
+}
+/* 审核总开关卡：原独立 Hero 融入步骤序列，作为第 1 张卡片竖排。
+   卡片头沿用 schedSectionHead 编号圆牌，开关靠右；开启时整卡高亮。 */
+.qbot-ptModHeroCard { transition: border-color .16s ease, box-shadow .16s ease; }
+.qbot-ptModHeroCard.is-on {
+  border-color: color-mix(in srgb, var(--q-business) 42%, var(--q-line-2));
+  background: linear-gradient(120deg, color-mix(in srgb, var(--q-business) 7%, var(--q-bg-1)), var(--q-bg-1) 76%);
+}
+.qbot-ptModHeroHead { gap: 10px; }
+.qbot-ptModHeroHead .qbot-schedSectionTitle { flex: 0 0 auto; }
+.qbot-ptModHeroSwitch { flex: 0 0 auto; margin-left: auto; min-width: 180px; }
+.qbot-ptModHeroBody { gap: 10px; }
+.qbot-ptModHeroCard.is-on .qbot-ptModHeroIcon { background: var(--q-business); color: #fff; }
+@media (max-width: 560px) { .qbot-ptModHeroSwitch { flex: 1 1 100%; margin-left: 0; } }
+
+/* ── 步骤编号统一：左侧步骤条独占计数器显示 1/2/3…，右侧卡片头不再显示数字 ──
+   此前卡片头 ::before 与左侧圆点 ::before 共用一个 counter，DOM 里交替出现，
+   导致左侧 1/3/5、右侧 2/4/6 交错。这里让卡片头圆牌不渲染、不计数，编号只走左侧。 */
+.qbot-schedSectionHead::before { content: none; display: none; counter-increment: none; }
 `;

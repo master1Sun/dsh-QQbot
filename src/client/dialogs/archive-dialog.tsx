@@ -312,6 +312,8 @@ export function ArchiveDialog(props: {
   const [error, setError] = React.useState("");
   const [chats, setChats] = React.useState<ChatSummary[]>([]);
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
+  /** 月份列表已展开全部的会话 key（超过阈值时默认折叠，点「展开更多」才全显示）。 */
+  const [monthsExpanded, setMonthsExpanded] = React.useState<Set<string>>(new Set());
   const [active, setActive] = React.useState<ActiveChat | null>(null);
   const [loadingRecords, setLoadingRecords] = React.useState(false);
   // records = 当前会话+月份的全量记录（一次性拉取）；分页显示由 visibleCount 控制。
@@ -476,6 +478,16 @@ export function ArchiveDialog(props: {
     });
   }, []);
 
+  /** 切换单个会话的月份列表「展开更多 / 收起」。 */
+  const toggleMonthsExpand = React.useCallback((key: string) => {
+    setMonthsExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   React.useEffect(() => {
     void loadChats("", "");
   }, [loadChats]);
@@ -622,9 +634,15 @@ export function ArchiveDialog(props: {
         ? { className: "qbot-modal qbot-modalWide is-embedded", role: "dialog", "aria-label": t("archive.tab") }
         : { className: "qbot-modal qbot-modalWide", role: "dialog", "aria-modal": "true", "aria-label": t("archive.tab") }),
     },
-      h("div", { className: "qbot-modalHead" },
-        h("div", null,
-          h("strong", null, t("archive.tab")),
+      h("div", { className: "qbot-modalHead qbot-archHead" },
+        h("div", { className: "qbot-archHeadMain" },
+          h("div", { className: "qbot-archHeadTitle" },
+            h("span", { className: "qbot-archHeadIcon", "aria-hidden": "true" }, "▤"),
+            h("strong", null, t("archive.tab")),
+            h("div", { className: "qbot-archHeadStats" },
+              h("span", null, fmt("archive.statChats", String(chats.length))),
+              h("span", null, fmt("archive.statGroups", String(groupList.length))),
+              h("span", null, fmt("archive.statMessages", String(chats.reduce((n, c) => n + (Number(c.count) || 0), 0)))))),
           h("p", null, t("archive.subtitle2"))),
         // 内嵌成右栏视图后没有「关闭」可言：换顶部 tab 就离开，× 只在真正弹窗形态下渲染；
         // 刷新原本吊在底栏（页面底部一片白里就它一个按钮），这里挪到标题行右侧，
@@ -650,18 +668,28 @@ export function ArchiveDialog(props: {
               : h("div", { className: "qbot-archChats" },
                   c2cList.length > 0
                     ? h("div", { className: "qbot-convSection" },
-                        h("div", { className: "qbot-convSectionTitle" }, t("archive.people")),
-                        c2cList.map((c) => renderConvGroup(c, active, expanded, selectChat, toggleGroup, groupInfoMap, profiles)))
+                        h("div", { className: "qbot-convSectionTitle" },
+                          h("span", { className: "qbot-convSectionIcon", "aria-hidden": "true" }, "◎"),
+                          h("span", null, t("archive.people")),
+                          h("span", { className: "qbot-convSectionCount" }, String(c2cList.length))),
+                        c2cList.map((c) => renderConvGroup(c, active, expanded, monthsExpanded, selectChat, toggleGroup, toggleMonthsExpand, groupInfoMap, profiles)))
                     : null,
                   groupList.length > 0
                     ? h("div", { className: "qbot-convSection" },
-                        h("div", { className: "qbot-convSectionTitle" }, t("archive.groups")),
-                        groupList.map((c) => renderConvGroup(c, active, expanded, selectChat, toggleGroup, groupInfoMap, profiles)))
+                        h("div", { className: "qbot-convSectionTitle" },
+                          h("span", { className: "qbot-convSectionIcon", "aria-hidden": "true" }, "▦"),
+                          h("span", null, t("archive.groups")),
+                          h("span", { className: "qbot-convSectionCount" }, String(groupList.length))),
+                        groupList.map((c) => renderConvGroup(c, active, expanded, monthsExpanded, selectChat, toggleGroup, toggleMonthsExpand, groupInfoMap, profiles)))
                     : null)),
         // 右栏：选中会话+月份的记录（倒序、按月分组、可翻页）
         h("div", { className: "qbot-archMain" },
           !active
-            ? h("div", { className: "qbot-archState" }, h("div", { className: "qbot-modalState" }, t("archive.pickMonth")))
+            ? h("div", { className: "qbot-archState" },
+                h("div", { className: "qbot-archPickEmpty" },
+                  h("span", { className: "qbot-archPickEmptyIcon", "aria-hidden": "true" }, "▤"),
+                  h("strong", null, t("archive.tab")),
+                  h("span", null, t("archive.pickMonth"))))
             : h("div", { className: "qbot-archChatHead" },
                 h("div", { className: "qbot-archChatTitleWrap" },
                   h("div", { className: "qbot-archChatTitle" },
@@ -676,23 +704,27 @@ export function ArchiveDialog(props: {
                   groupMeta),
                 h("div", { className: "qbot-archChatActions" },
                   h("button", {
-                    type: "button", className: "qbot-archChatDel",
+                    type: "button", className: "qbot-btn qbot-archActBtn",
                     "aria-label": t("archive.exportCsv"), title: t("archive.exportCsvHint"),
                     disabled: false,
                     onClick: () => void exportCsv(active),
-                  }, h("svg", { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
-                    h("path", { d: "M12 4v11" }),
-                    h("path", { d: "M7.5 11.5 12 16l4.5-4.5" }),
-                    h("path", { d: "M4.5 19.5h15" }))),
+                  },
+                    h("svg", { width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
+                      h("path", { d: "M12 4v11" }),
+                      h("path", { d: "M7.5 11.5 12 16l4.5-4.5" }),
+                      h("path", { d: "M4.5 19.5h15" })),
+                    h("span", null, t("archive.exportShort"))),
                   h("button", {
-                    type: "button", className: "qbot-archChatDel",
+                    type: "button", className: "qbot-btn qbot-btnDanger qbot-archActBtn",
                     "aria-label": fmt("archive.deleteMonthLabel", active.title, fmtMonth(active.month)), title: t("archive.deleteMonthHint"),
                     onClick: () => void removeChat(active),
-                  }, h("svg", { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
-                    h("path", { d: "M4 7h16" }),
-                    h("path", { d: "M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" }),
-                    h("path", { d: "M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" }),
-                    h("path", { d: "M10 11v6M14 11v6" }))))),
+                  },
+                    h("svg", { width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
+                      h("path", { d: "M4 7h16" }),
+                      h("path", { d: "M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" }),
+                      h("path", { d: "M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" }),
+                      h("path", { d: "M10 11v6M14 11v6" })),
+                    h("span", null, t("archive.deleteShort"))))),
           // 筛选栏（仿聊天记录搜索）：关键词 / 群成员（仅群聊且有候选）/ 日期，客户端过滤已加载记录。
           // 筛选栏（仿聊天记录搜索）：关键词 / 群成员（仅群聊且有候选）/ 日期，客户端过滤已加载记录。
           active
@@ -836,13 +868,18 @@ export function ArchiveDialog(props: {
               h("button", { className: "qbot-btn qbot-btnPrimary", type: "button", onClick: onClose }, t("common.close"))))));
 }
 
+/** 月份超过该数量时默认折叠，点「展开更多」才显示全部。 */
+const MONTH_COLLAPSE_AT = 6;
+
 /** 左栏单个会话分组（会话头 + 其下月份）。 */
 function renderConvGroup(
   c: ChatSummary,
   active: ActiveChat | null,
   expanded: Set<string>,
+  monthsExpanded: Set<string>,
   selectChat: (chat: ActiveChat) => void,
   toggleGroup: (key: string) => void,
+  toggleMonthsExpand: (key: string) => void,
   groupInfoMap: Record<string, GroupInfo>,
   profiles: Record<string, { name?: string; avatar?: string }>,
 ): React.ReactElement {
@@ -851,6 +888,19 @@ function renderConvGroup(
   const info = c.scope === "group" ? groupInfoMap[c.openid] : undefined;
   const title = chatTitle(c, info);
   const memberNum = info?.group_member_num;
+  const allMonths = c.months ?? [];
+  const monthsAllShown = monthsExpanded.has(key);
+  const collapsible = allMonths.length > MONTH_COLLAPSE_AT;
+  // 折叠时保留前 N 个 + 当前选中的月份（若靠后），避免选中项被藏起来。
+  const shownMonths = collapsible && !monthsAllShown
+    ? (() => {
+        const head = allMonths.slice(0, MONTH_COLLAPSE_AT);
+        const activeIdx = active?.key === key ? allMonths.findIndex((m) => m.month === active.month) : -1;
+        if (activeIdx >= MONTH_COLLAPSE_AT) head.push(allMonths[activeIdx]);
+        return head;
+      })()
+    : allMonths;
+  const hiddenMonths = allMonths.length - shownMonths.length;
   // 个人会话的 openid 即对方用户，拿到头像就显示真图；群聊官方无群头像接口，保留默认图标。
   const personAvatar = c.scope === "c2c" ? profiles[c.openid]?.avatar : undefined;
   return h("div", { key, className: `qbot-convGroup${isOpen ? " is-open" : ""}` },
@@ -872,23 +922,39 @@ function renderConvGroup(
           h("path", { d: "M9 6l6 6-6 6" })))),
     isOpen
       ? h("div", { className: "qbot-convMonths" },
-          (c.months?.length ?? 0) > 0
-            ? c.months.map((m) => {
-                const isActive = active?.key === key && active.month === m.month;
-                return h("button", {
-                  type: "button", key: m.month,
-                  className: `qbot-convMonth${isActive ? " is-active" : ""}`,
-                  onClick: () => void selectChat({ scope: c.scope, openid: c.openid, key, title, month: m.month }),
-                  title: fmtMonth(m.month),
-                },
-                  personAvatar
-                    ? h("img", { className: "qbot-avatarImg qbot-convMonthAvatarImg", src: personAvatar, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
-                    : miniAvatar(c.scope === "group" ? "group" : "person"),
-                  h("span", { className: "qbot-convMonthMeta" },
-                    h("span", { className: "qbot-convMonthName" }, fmtMonth(m.month)),
-                    h("span", { className: "qbot-convMonthSub" }, title)),
-                  h("span", { className: "qbot-convMonthCount" }, `${m.count}`));
-              })
+          allMonths.length > 0
+            ? [
+                ...shownMonths.map((m) => {
+                  const isActive = active?.key === key && active.month === m.month;
+                  return h("button", {
+                    type: "button", key: m.month,
+                    className: `qbot-convMonth${isActive ? " is-active" : ""}`,
+                    onClick: () => void selectChat({ scope: c.scope, openid: c.openid, key, title, month: m.month }),
+                    title: fmtMonth(m.month),
+                  },
+                    personAvatar
+                      ? h("img", { className: "qbot-avatarImg qbot-convMonthAvatarImg", src: personAvatar, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
+                      : miniAvatar(c.scope === "group" ? "group" : "person"),
+                    h("span", { className: "qbot-convMonthMeta" },
+                      h("span", { className: "qbot-convMonthName" }, fmtMonth(m.month)),
+                      h("span", { className: "qbot-convMonthSub", title: m.lastContent || title }, m.lastContent || title)),
+                    h("span", { className: "qbot-convMonthCount" }, `${m.count}`));
+                }),
+                collapsible
+                  ? h("button", {
+                      type: "button", key: "__toggle",
+                      className: "qbot-convMonthsToggle",
+                      onClick: () => toggleMonthsExpand(key),
+                      "aria-expanded": monthsAllShown,
+                    },
+                      h("span", null, monthsAllShown ? t("archive.hideMonths") : fmt("archive.showMoreMonths", hiddenMonths)),
+                      h("svg", {
+                        className: `qbot-convMonthsChevron${monthsAllShown ? " is-up" : ""}`,
+                        width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true",
+                      },
+                        h("path", { d: "M6 9l6 6 6-6" })))
+                  : null,
+              ]
             : h("div", { className: "qbot-convMonthEmpty" }, t("archive.noMonths")))
       : null);
 }

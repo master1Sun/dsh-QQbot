@@ -15,6 +15,34 @@ export interface QqbotModelSelection {
 }
 
 /**
+ * 关键词自动回复规则：消息命中关键词时，程序直接发预设文本（不调用 AI、不吃主动配额）。
+ * match=contains 按子串匹配（默认）；match=exact 要求归一化后整段相等。
+ */
+export interface AutoReplyRule {
+  /** 触发关键词（不能为空）。 */
+  keyword: string;
+  /** 命中的回复文本（不能为空）。 */
+  reply: string;
+  /** 匹配方式：包含子串 / 整段相等。 */
+  match: "contains" | "exact";
+}
+
+/** 容错解析自动回复规则：只保留 keyword/reply 都非空的项，match 非法回退 contains。 */
+export function resolveAutoReplies(raw: unknown): AutoReplyRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AutoReplyRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    const keyword = typeof r.keyword === "string" ? r.keyword.trim() : "";
+    const reply = typeof r.reply === "string" ? r.reply.trim() : "";
+    if (!keyword || !reply) continue;
+    out.push({ keyword, reply, match: r.match === "exact" ? "exact" : "contains" });
+  }
+  return out;
+}
+
+/**
  * 按群覆盖配置：对特定群 openid 覆盖一部分行为字段，其余字段跟随机器人默认。
  * 只允许覆盖"聊天行为"子集（阈值/冷却/白名单/敏感词/Preset 等），
  * 不放行凭据、传输（apiBase/tokenUrl）、工作区等系统级字段。
@@ -31,13 +59,14 @@ export interface GroupOverrideConfig {
   markdownReply?: boolean;
   memoryEnabled?: boolean;
   bannedWords?: string[];
+  autoReplies?: AutoReplyRule[];
 }
 
 /** 群覆盖里允许出现的字段（写入/合并时的白名单，防止夹带系统级字段）。 */
 export const GROUP_OVERRIDE_FIELDS = [
   "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
   "atContextMessages", "replyChunkChars", "maxRepliesPerMessage",
-  "markdownReply", "memoryEnabled", "bannedWords",
+  "markdownReply", "memoryEnabled", "bannedWords", "autoReplies",
 ] as const satisfies ReadonlyArray<keyof GroupOverrideConfig>;
 
 export interface QqbotConfig {
@@ -64,6 +93,8 @@ export interface QqbotConfig {
   proactiveFallback: boolean;
   /** 消息本地归档（审计轨迹），写入 ~/.dsh/qqbot/archive/。 */
   archiveEnabled: boolean;
+  /** 归档保留月数：0=永久保留（默认）；N=只保留当前月及此前 N-1 个月，更早的整月归档在启动时清理。 */
+  archiveRetentionMonths: number;
   /**
    * 归档媒体保存级别：
    *   off        = 不保存任何媒体（默认，只留文本与文件名）
@@ -152,6 +183,8 @@ export interface QqbotConfig {
   reactionRecall: boolean;
   /** 群消息命中这些词时撤回并跳过回复（敏感词过滤）。 */
   bannedWords: string[];
+  /** 关键词自动回复规则（命中即由程序直接发预设文本，不调用 AI）。 */
+  autoReplies: AutoReplyRule[];
   /** 每聊天的长期记忆（跨 /new 保留上下文）。 */
   memoryEnabled: boolean;
   /**
@@ -291,6 +324,9 @@ export function resolveGroupOverrides(raw: unknown): Record<string, GroupOverrid
               .map((w) => w.trim());
           }
           break;
+        case "autoReplies":
+          ov.autoReplies = resolveAutoReplies(v);
+          break;
       }
     }
     if (Object.keys(ov).length > 0) out[id] = ov;
@@ -356,6 +392,8 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     maxRepliesPerMessage: clampInt(pick("maxRepliesPerMessage"), 1, MAX_REPLIES_CAP, MAX_REPLIES_DEFAULT),
     proactiveFallback: boolOr(pick("proactiveFallback"), false),
     archiveEnabled: boolOr(pick("archiveEnabled"), true),
+    // 归档保留月数：0=永久保留；上限 120 个月（10 年），防止误配成天文数字。
+    archiveRetentionMonths: clampInt(pick("archiveRetentionMonths"), 0, 120, 0),
     archiveMedia: oneOf(pick("archiveMedia"), ["off", "image", "imageVideo", "all"], "off"),
     // 归档媒体体积上限（MB）：仅 bots.json 可配（设置页不展示），默认 图8/视频64/文件32
     archiveMediaMaxImageMB: clampInt(pick("archiveMediaMaxImageMB"), 1, 512, 8),
@@ -392,6 +430,7 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     bannedWords: Array.isArray(pick("bannedWords"))
       ? (pick("bannedWords") as unknown[]).filter((w): w is string => typeof w === "string" && w.length > 0)
       : [],
+    autoReplies: resolveAutoReplies(pick("autoReplies")),
     memoryEnabled: boolOr(pick("memoryEnabled"), true),
     // 0 = 不限；默认 15（定时消息按群/单聊计数）
     scheduleMaxPerChat: clampInt(pick("scheduleMaxPerChat"), 0, 500, 15),

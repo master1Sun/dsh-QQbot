@@ -13,7 +13,7 @@
  */
 import { MAX_REPLIES_CAP } from "./passive-reply.js";
 
-export type FieldType = "string" | "number" | "boolean" | "string[]" | "enum" | "object";
+export type FieldType = "string" | "number" | "boolean" | "string[]" | "enum" | "object" | "object[]";
 
 export interface ConfigFieldMeta {
   key: string;
@@ -187,6 +187,10 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["媒体保存级别。", "Media persistence level."],
     example: ["\"off\"（默认，仅文本）", "\"off\" (default, text only)"],
     notes: ["off=仅文本；image=含图片；imageVideo=含图片视频；all=全部文件（最占磁盘）。填其它值会保存失败。", "off=text only; image; imageVideo; all=every file (most disk). Other values fail validation."] },
+  { key: "archiveRetentionMonths", group: "archive", type: "number", min: 0, max: 120,
+    help: ["归档保留月数，0=永久保留。", "Archive retention in months; 0 = keep forever."],
+    example: ["0（默认，永久保留）", "0 (default, keep forever)"],
+    notes: ["设为 N 时只保留当前月及此前 N-1 个月，更早的归档在重启后自动清理且不可恢复；当月数据绝不会被删。", "Set to N to keep only the current month and N-1 prior months; older archives are pruned on restart and cannot be recovered. Current-month data is never deleted."] },
 
   // ── 语音与文件 ──────────────────────────────────────────────────────────
   { key: "multimodalInbound", group: "voice", type: "boolean",
@@ -263,6 +267,10 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["群消息命中这些词时撤回并跳过回复（敏感词过滤）。", "Recall the message and skip replying when it contains any of these words."],
     example: ["[\"广告\", \"刷单\"]（默认空数组 []）", "[\"spam\", \"scam\"] (default empty [])"],
     notes: ["按子串匹配，命中即撤回且不调用 AI；词太短可能误伤正常消息，词表默认 []。", "Substring match: a hit is recalled with no AI call. Too-short words cause false positives. Default []."] },
+  { key: "autoReplies", group: "features", type: "object[]",
+    help: ["关键词自动回复：命中关键词时由程序直接发预设文本，不调用 AI。", "Keyword auto-reply: send a preset text directly (no AI) when a keyword matches."],
+    example: ["[{\"keyword\":\"价格\",\"reply\":\"价目表在群里置顶～\",\"match\":\"contains\"}]", "[{\"keyword\":\"price\",\"reply\":\"See the pinned pricelist.\",\"match\":\"contains\"}]"],
+    notes: ["match=contains 按子串匹配（默认），exact 要求整段相等；忽略大小写与空格标点。按规则顺序取第一条命中，优先级放在敏感词与命令之后。", "match=contains (default) matches a substring; exact requires the whole message. Case/space/punctuation insensitive. First matching rule wins; runs after banned words and commands."] },
   { key: "memoryEnabled", group: "features", type: "boolean",
     help: ["每聊天开启长期记忆（跨 /new 保留上下文）。", "Enable per-chat long-term memory (context survives /new)."],
     example: ["true（默认，开启）", "true (default, on)"],
@@ -382,15 +390,19 @@ function checkType(value: unknown, meta: ConfigFieldMeta): IssueCode | null {
       return typeof value === "string" && meta.options?.includes(value) ? null : "enum";
     case "object":
       return isPlainObject(value) ? null : "type";
+    case "object[]":
+      return Array.isArray(value) && value.every(isPlainObject) ? null : "type";
   }
 }
 
 /** 类型期望的中文描述，用于错误提示。 */
 export function expectText(meta: ConfigFieldMeta, lang: 0 | 1): string {
   const zh = meta.type === "string[]" ? "字符串数组" : meta.type === "boolean" ? "布尔值 true/false"
-    : meta.type === "number" ? "整数" : meta.type === "object" ? "对象" : meta.type === "enum" ? "枚举值" : "字符串";
+    : meta.type === "number" ? "整数" : meta.type === "object" ? "对象" : meta.type === "object[]" ? "对象数组"
+      : meta.type === "enum" ? "枚举值" : "字符串";
   const en = meta.type === "string[]" ? "array of strings" : meta.type === "boolean" ? "boolean true/false"
-    : meta.type === "number" ? "integer" : meta.type === "object" ? "object" : meta.type === "enum" ? "enum value" : "string";
+    : meta.type === "number" ? "integer" : meta.type === "object" ? "object" : meta.type === "object[]" ? "array of objects"
+      : meta.type === "enum" ? "enum value" : "string";
   return lang === 0 ? zh : en;
 }
 

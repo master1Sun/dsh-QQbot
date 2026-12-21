@@ -295,11 +295,16 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
       `[dsh-qqbot][diag-quote] chat=${record.chatKey} mode=${config.quoteReply} ` +
       `quoteMention=${record.quoteMention} selfIdx=${record.selfIdx ? "✓" : "∅"} msgId=${record.msgId ? "✓" : "∅"} → quoteReply=${quoteReply}`,
     );
+    // 定时群聊任务勾选 @全体：标记只在首片之前注入，不进 prompt、不参与模型正文。
+    // 放在静默判定之后——本次不发送时不需要这个标记。
+    const atEveryonePrefix = record.atEveryone === true && record.target.scope === "group"
+      ? "<qqbot-at-everyone />"
+      : "";
     // 分片上限按「本 turn 剩余预算」给：同一 turn 已经提前发过 N 段时，再按整条上限切
     // 会切出发不出去的片（旧行为只打一条 warn 就静默丢内容）。至少给 1 片，把剩余内容
     // 交给片尾的「还有约 N 字未发送」提示。
     const remainingBudget = Math.max(1, limit - record.nextSeq + 1);
-    const chunks = chunkReply(text, config.replyChunkChars, remainingBudget, config.replyLocale);
+    const chunks = chunkReply(`${atEveryonePrefix}${text}`, config.replyChunkChars, remainingBudget, config.replyLocale);
     if (chunks.length === 0) {
       bot.typing.stop(record.chatKey);
       return;

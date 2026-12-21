@@ -18,6 +18,7 @@ import type { BotRuntime } from "../bots.js";
 import {
   GuildKeywordStore, type GuildKeywordConfig, type GuildKeywordLog,
 } from "./store.js";
+import { KeywordMatcher } from "./matcher.js";
 
 const asRecord = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
@@ -40,17 +41,23 @@ function richTextToPlain(raw: unknown): string {
   return out.join(" ");
 }
 
-/** 违规词表命中：子串匹配，忽略大小写；返回命中的词（最多 5 个展示）。 */
+/** 自动机缓存：同一词表（按序列化内容）复用，避免每条消息重建。上限 32 个，超出淘汰最早项。 */
+const matcherCache = new Map<string, KeywordMatcher>();
+const MATCHER_CACHE_CAP = 32;
+/** 违规词表命中：Aho-Corasick 自动机 + 变体归一化，返回命中的原词（最多 5 个展示）。 */
 function matchWords(content: string, words: string[]): string[] {
-  if (!content) return [];
-  const low = content.toLowerCase();
-  const hit: string[] = [];
-  for (const w of words) {
-    const word = w.trim().toLowerCase();
-    if (word && low.includes(word)) hit.push(w.trim());
-    if (hit.length >= 5) break;
+  if (!content || !words.length) return [];
+  const key = JSON.stringify(words);
+  let matcher = matcherCache.get(key);
+  if (!matcher) {
+    matcher = new KeywordMatcher(words);
+    matcherCache.set(key, matcher);
+    if (matcherCache.size > MATCHER_CACHE_CAP) {
+      const oldest = matcherCache.keys().next().value;
+      if (oldest !== undefined) matcherCache.delete(oldest);
+    }
   }
-  return hit;
+  return matcher.match(content, 5);
 }
 
 export interface KeywordReviewParams {

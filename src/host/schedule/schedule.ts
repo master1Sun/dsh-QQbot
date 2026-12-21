@@ -112,7 +112,7 @@ export interface ScheduleEntry {
   /**
    * 群聊任务：发送时 @全体成员（文本前注入 <qqbot-at-everyone />）。
    * 平台限制：机器人需为该群管理员，且每个群每天仅可发送 1 次（20261026）。
-   * 仅 text 模式群聊任务生效；单聊任务忽略。
+   * 群聊任务的 text / ai / tool 三种模式均支持；单聊任务忽略。
    */
   atEveryone?: boolean;
   /** gate=changed：上次成功发送内容的指纹（sha1 前 16 位），避免明文驻留。 */
@@ -401,9 +401,9 @@ export class ScheduleStore {
       gate: mode === "tool"
         ? input.gate === "nonempty" ? "nonempty" : input.gate === "changed" ? "changed" : "always"
         : void 0,
-      // @全体：仅群聊 text 任务生效（平台限制：管理员 + 每群每天 1 次）。
+      // @全体：群聊任务的 text / ai / tool 三种模式都支持（平台限制：管理员 + 每群每天 1 次）。
       // 未传该字段时保留原值，避免改其它字段把已勾选的配置洗掉。
-      atEveryone: scope === "group" && mode === "text"
+      atEveryone: scope === "group"
         ? input.atEveryone === void 0
           ? existing?.atEveryone
           : input.atEveryone === true || input.atEveryone === "true" ? true : void 0
@@ -616,10 +616,10 @@ export class ScheduleStore {
       }
       entry.gate = mode === "tool" ? patch.gate : void 0;
     }
-    // @全体：仅群聊 text 任务生效；切到单聊 / 非 text 模式自动清除。
+    // @全体：群聊的 text / ai / tool 三种模式都支持；切到单聊自动清除。
     if (patch.atEveryone !== void 0) {
-      entry.atEveryone = entry.scope === "group" && mode === "text" && (patch.atEveryone === true || patch.atEveryone === "true") ? true : void 0;
-    } else if (entry.scope !== "group" || mode !== "text") {
+      entry.atEveryone = entry.scope === "group" && (patch.atEveryone === true || patch.atEveryone === "true") ? true : void 0;
+    } else if (entry.scope !== "group") {
       entry.atEveryone = void 0;
     }
     // ⑦ 任务契约（ai / tool 生效）。
@@ -897,6 +897,36 @@ export interface SchedulerContext {
   logger: Pick<Console, "info" | "warn" | "error">;
 }
 
+/** 单 tick 内到期任务的并发执行上限：一个慢任务（tool 最长 10 分钟）不再阻塞同批其它任务。 */
+const SCHEDULE_TICK_CONCURRENCY = 3;
+
+/**
+ * 带上限的并发执行：最多 limit 个 worker 同时跑，一个失败不影响其它。
+ * 用 cursor 原子自增派发任务，保证每个元素恰好处理一次。
+ */
+export async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  const size = Math.max(1, Math.min(Math.floor(limit), items.length));
+  let cursor = 0;
+  let firstError: unknown;
+  const runner = async (): Promise<void> => {
+    while (cursor < items.length) {
+      const item = items[cursor++]!;
+      try {
+        await worker(item);
+      } catch (error) {
+        // 记录首个错误但继续消费队列：一个任务失败不能让其它元素漏处理。
+        firstError ??= error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: size }, () => runner()));
+  if (firstError !== undefined) throw firstError;
+}
+
 /** 触发事件摘要：tool 模式取命令、其余取正文的前 60 字（空内容回退任务 id）。 */
 function sendEventSummary(entry: ScheduleEntry): string {
   const raw = entry.mode === "tool" ? (entry.command ?? entry.content ?? "") : (entry.content ?? "");
@@ -981,92 +1011,98 @@ export class Scheduler {
         entry.lastError = "无法计算下次运行时间，请检查该任务的触发配置（时间 / 间隔 / cron）";
         this.#ctx.logger.warn(`[dsh-qqbot] 定时任务 ${entry.id} 无法计算下次运行时间，已暂停调度`);
       };
-      for (const entry of this.#ctx.store.dueEntries(now)) {
-        const bot = this.#ctx.resolveBot(entry.appId);
-        if (!bot) {
-          entry.lastError = `机器人 ${entry.appId ?? "(未指定)"} 不可用（已删除或未启用）`;
-          scheduleNext(entry);
-          continue;
-        }
-        // interval + weekdays：非限定星期跳过本次（顺延到下一个间隔点）。
-        // 必须放在配额预扣之前——本次没有投递，不能白扣一次主动消息额度。
-        if (entry.type === "interval" && entry.weekdays?.length) {
-          const off = tzOffsetMs(now.getTime(), entry.tz || SHANGHAI_TZ);
-          const wd = new Date(now.getTime() + off).getUTCDay();
-          const allowed = new Set(entry.weekdays.map((w) => ((w % 7) + 7) % 7));
-          if (!allowed.has(wd)) {
-            scheduleNext(entry);
-            continue;
-          }
-        }
-        if (this.#ctx.quota && !(await this.#ctx.quota.tryConsume(1, bot.appId))) {
-          // 配额耗尽：5 分钟后重试（不报错误）。按该机器人自己的池判定。
-          entry.nextRunAt = toShanghaiISOOrNull(new Date(now.getTime() + 5 * 6e4));
-          continue;
-        }
-        try {
-          let skip: ScheduleSkipResult | void = undefined;
-          if (entry.mode === "ai" && this.#ctx.generateAndSend) {
-            await this.#ctx.generateAndSend(entry, bot);
-          } else if (entry.mode === "tool" && this.#ctx.executeTool) {
-            skip = await this.#ctx.executeTool(entry, bot);
-          } else if (entry.mode === "tool") {
-            throw new Error("tool 执行器未配置，无法运行该定时任务");
-          } else {
-            const text = sanitizeOutgoingText(entry.content, { enabled: bot.config.sanitizeReplies });
-            // @全体成员：群聊 text 任务勾选后注入平台标记（需管理员，每群每天 1 次）。
-            await bot.client.sendText(
-              { scope: entry.scope, openid: entry.openid },
-              entry.atEveryone && entry.scope === "group" ? `<qqbot-at-everyone />${text}` : text
-            );
-          }
-          if (skip?.skipped) {
-            // 发送门控拦下：本次没有投递 → 归还预扣配额、不计发送数，只留跳过原因。
-            const reason = skip.reason || "本次无需发送，已跳过";
-            entry.lastSkipAt = toShanghaiISO(now);
-            entry.lastSkipReason = reason;
-            entry.lastError = void 0;
-            await this.#ctx.quota?.refund(1, bot.appId);
-            this.#ctx.logger.info(
-              `[dsh-qqbot] 定时任务跳过发送（机器人 ${bot.appId}，mode=tool，gate=${entry.gate ?? "always"}）：${reason}`
-            );
-            this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: true, skipped: true, reason });
-          } else {
-            bot.state.counters.proactive += 1;
-            entry.lastSentAt = toShanghaiISO(now);
-            entry.lastError = void 0;
-            entry.lastSkipReason = void 0;
-            this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: true, skipped: false });
-          }
-          if (entry.type === "at") {
-            // 一次性任务发完即删（跳过也算已触发，避免遗留一条永不生效的任务）。
-            await this.#ctx.store.removeById(entry.id);
-            this.#ctx.logger.info(`[dsh-qqbot] 一次性定时任务已完成并删除 → ${entry.id}`);
-            continue;
-          }
-          scheduleNext(entry);
-          this.#ctx.logger.info(
-            `[dsh-qqbot] 定时任务已发送（机器人 ${bot.appId}，type=${entry.type}，mode=${entry.mode ?? "text"}）→ ${entry.scope}:${entry.openid}`
-          );
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          scheduleNext(entry);
-          // 排程成功 → 保留本次执行失败的原因；排不出来 → 保留配置错误（得先修配置）。
-          if (entry.nextRunAt) entry.lastError = message;
-          this.#ctx.logger.error("[dsh-qqbot] 定时任务执行失败:", error);
-          this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: false, skipped: false, reason: message });
-        }
-        void bot.archiver.append({
-          kind: "proactive",
-          chat: `${entry.scope}:${entry.openid}`,
-          content: entry.content,
-          note: `schedule:${entry.type}`
-        });
-      }
+      const due = this.#ctx.store.dueEntries(now);
+      // 带上限的 worker 池：单个慢任务（如 10 分钟的 tool 脚本）不再阻塞同批其它任务。
+      // 每个 #processEntry 内部自带异常隔离，一个任务失败不影响其它任务。
+      await runWithConcurrency(due, SCHEDULE_TICK_CONCURRENCY, (entry) => this.#processEntry(entry, now, scheduleNext));
       await this.#ctx.store.save();
     } finally {
       this.#running = false;
     }
+  }
+
+  /** 处理单条到期任务（调度器 worker 单元）：异常在此内部消化，保证任务间隔离。 */
+  async #processEntry(entry: ScheduleEntry, now: Date, scheduleNext: (entry: ScheduleEntry) => void): Promise<void> {
+    const bot = this.#ctx.resolveBot(entry.appId);
+    if (!bot) {
+      entry.lastError = `机器人 ${entry.appId ?? "(未指定)"} 不可用（已删除或未启用）`;
+      scheduleNext(entry);
+      return;
+    }
+    // interval + weekdays：非限定星期跳过本次（顺延到下一个间隔点）。
+    // 必须放在配额预扣之前——本次没有投递，不能白扣一次主动消息额度。
+    if (entry.type === "interval" && entry.weekdays?.length) {
+      const off = tzOffsetMs(now.getTime(), entry.tz || SHANGHAI_TZ);
+      const wd = new Date(now.getTime() + off).getUTCDay();
+      const allowed = new Set(entry.weekdays.map((w) => ((w % 7) + 7) % 7));
+      if (!allowed.has(wd)) {
+        scheduleNext(entry);
+        return;
+      }
+    }
+    if (this.#ctx.quota && !(await this.#ctx.quota.tryConsume(1, bot.appId))) {
+      // 配额耗尽：5 分钟后重试（不报错误）。按该机器人自己的池判定。
+      entry.nextRunAt = toShanghaiISOOrNull(new Date(now.getTime() + 5 * 6e4));
+      return;
+    }
+    try {
+      let skip: ScheduleSkipResult | void = undefined;
+      if (entry.mode === "ai" && this.#ctx.generateAndSend) {
+        await this.#ctx.generateAndSend(entry, bot);
+      } else if (entry.mode === "tool" && this.#ctx.executeTool) {
+        skip = await this.#ctx.executeTool(entry, bot);
+      } else if (entry.mode === "tool") {
+        throw new Error("tool 执行器未配置，无法运行该定时任务");
+      } else {
+        const text = sanitizeOutgoingText(entry.content, { enabled: bot.config.sanitizeReplies });
+        // @全体成员：群聊 text 任务勾选后注入平台标记（需管理员，每群每天 1 次）。
+        await bot.client.sendText(
+          { scope: entry.scope, openid: entry.openid },
+          entry.atEveryone && entry.scope === "group" ? `<qqbot-at-everyone />${text}` : text
+        );
+      }
+      if (skip?.skipped) {
+        // 发送门控拦下：本次没有投递 → 归还预扣配额、不计发送数，只留跳过原因。
+        const reason = skip.reason || "本次无需发送，已跳过";
+        entry.lastSkipAt = toShanghaiISO(now);
+        entry.lastSkipReason = reason;
+        entry.lastError = void 0;
+        await this.#ctx.quota?.refund(1, bot.appId);
+        this.#ctx.logger.info(
+          `[dsh-qqbot] 定时任务跳过发送（机器人 ${bot.appId}，mode=tool，gate=${entry.gate ?? "always"}）：${reason}`
+        );
+        this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: true, skipped: true, reason });
+      } else {
+        bot.state.counters.proactive += 1;
+        entry.lastSentAt = toShanghaiISO(now);
+        entry.lastError = void 0;
+        entry.lastSkipReason = void 0;
+        this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: true, skipped: false });
+      }
+      if (entry.type === "at") {
+        // 一次性任务发完即删（跳过也算已触发，避免遗留一条永不生效的任务）。
+        await this.#ctx.store.removeById(entry.id);
+        this.#ctx.logger.info(`[dsh-qqbot] 一次性定时任务已完成并删除 → ${entry.id}`);
+        return;
+      }
+      scheduleNext(entry);
+      this.#ctx.logger.info(
+        `[dsh-qqbot] 定时任务已发送（机器人 ${bot.appId}，type=${entry.type}，mode=${entry.mode ?? "text"}）→ ${entry.scope}:${entry.openid}`
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      scheduleNext(entry);
+      // 排程成功 → 保留本次执行失败的原因；排不出来 → 保留配置错误（得先修配置）。
+      if (entry.nextRunAt) entry.lastError = message;
+      this.#ctx.logger.error("[dsh-qqbot] 定时任务执行失败:", error);
+      this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: false, skipped: false, reason: message });
+    }
+    void bot.archiver.append({
+      kind: "proactive",
+      chat: `${entry.scope}:${entry.openid}`,
+      content: entry.content,
+      note: `schedule:${entry.type}`
+    });
   }
 
   /**
@@ -1135,10 +1171,12 @@ export class Scheduler {
       let settled = false;
       let boundSessionId: string | null = null;
       let pollTimer: ReturnType<typeof setInterval> | undefined;
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
       const finish = (ok: boolean, message: string) => {
         if (settled) return;
         settled = true;
         if (pollTimer) clearInterval(pollTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         try {
           bus.off("session/event", onSessionEvent);
         } catch {
@@ -1181,11 +1219,12 @@ export class Scheduler {
       };
       bus.on("session/event", onSessionEvent);
       pollTimer = setInterval(() => void judge(), 500);
-      setTimeout(() => {
+      timeoutTimer = setTimeout(() => {
         if (!settled && !judge()) {
           finish(false, "AI 已生成但未能发送（会话未绑定，或群未开启「机器人主动发言」权限）");
         }
       }, timeoutMs);
+      timeoutTimer.unref?.();
     });
   }
 }

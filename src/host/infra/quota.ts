@@ -34,6 +34,8 @@ function normalizePool(appId?: string): string {
 export class QuotaTracker {
   #file: QuotaFile | null = null;
   #loaded = false;
+  /** 首次并发加载的去重：多个任务同时触发时共用同一次磁盘读取，避免各自读到独立对象导致预扣丢失。 */
+  #loadInFlight: Promise<QuotaFile> | null = null;
   readonly #logger: Pick<Console, "warn" | "error">;
   /** 按 appId 解析每日配额上限（0=不限）。 */
   #limit: (appId?: string) => number;
@@ -47,9 +49,18 @@ export class QuotaTracker {
   async #load(): Promise<QuotaFile> {
     const today = toShanghaiISO(new Date()).slice(0, 10);
     if (!this.#loaded || this.#file?.date !== today) {
-      const stored = await readStoreJson<unknown>(QUOTA_PATH());
-      this.#file = this.#normalize(stored, today);
-      this.#loaded = true;
+      if (this.#loadInFlight) return this.#loadInFlight;
+      this.#loadInFlight = (async () => {
+        const stored = await readStoreJson<unknown>(QUOTA_PATH());
+        this.#file = this.#normalize(stored, today);
+        this.#loaded = true;
+        return this.#file;
+      })();
+      try {
+        return await this.#loadInFlight;
+      } finally {
+        this.#loadInFlight = null;
+      }
     }
     return this.#file!;
   }

@@ -16,6 +16,7 @@ import type { AdminDeps } from "./deps.js";
 import { createPlatformHandlers } from "./handlers/platform.js";
 import { createGroupModHandlers } from "./handlers/group-mod.js";
 import { createArchiveHandlers } from "./handlers/archive.js";
+import { createMemoryHandlers } from "./handlers/memory.js";
 import { createScheduleHandlers } from "./handlers/schedule.js";
 import { createAiUpdateHandlers } from "./handlers/ai-update.js";
 import type { QrLoginManager } from "../qq/qr-login.js";
@@ -43,6 +44,7 @@ import type { GuildModerationService } from "../guild-moderation/service.js";
 import type { GuildReplyService } from "../guild-reply/service.js";
 import type { GuildKeywordService } from "../guild-keyword-mod/service.js";
 import type { AiOpsService } from "../ai-ops/service.js";
+import type { ChatMemoryStore } from "../infra/memory.js";
 
 export interface AdminServiceContext {
   /** 多机器人运行时：所有按 appId 的查询 / 操作入口。 */
@@ -83,6 +85,8 @@ export interface AdminServiceContext {
   guildReply?: GuildReplyService;
   /** 频道违规词自动处置服务（配置读写 / 日志；发言管理 Tab 使用）。 */
   guildKeyword?: GuildKeywordService;
+  /** 每聊天长期记忆（记忆管理页列举 / 删除 / 清空）。 */
+  memory?: ChatMemoryStore;
   /** AI 操作助手（群聊管理 / 频道管理对话式操作，本地优先省 token）。 */
   aiOps?: AiOpsService;
 }
@@ -812,7 +816,7 @@ export function createAdminService(ctx: AdminServiceContext) {
   const deps: AdminDeps = {
     ctx, bots, gconf, schedules, scheduler: ctx.scheduler, scriptGen, qr, logger, runtimeReady,
     maskAppId, primaryAppId, botSummary, botConfigFields: BOT_CONFIG_FIELDS, archiveAppId, platformBot,
-    aiOps, moderation, joinApproval, guildModeration, guildReply, guildKeyword,
+    memory: ctx.memory, aiOps, moderation, joinApproval, guildModeration, guildReply, guildKeyword,
   };
 
   /**
@@ -825,6 +829,7 @@ export function createAdminService(ctx: AdminServiceContext) {
     ...createPlatformHandlers(deps),
     ...createGroupModHandlers(deps),
     ...createArchiveHandlers(deps),
+    ...createMemoryHandlers(deps),
     ...createScheduleHandlers(deps),
     ...createAiUpdateHandlers(deps),
     "status": () => status(),

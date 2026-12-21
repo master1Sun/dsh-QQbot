@@ -215,6 +215,8 @@ export interface StoredBotConfig {
   reactionRecall?: boolean;
   /** 群消息命中即撤回并跳过回复。 */
   bannedWords?: string[];
+  /** 关键词自动回复规则（命中即程序直接发预设文本，不调用 AI）。 */
+  autoReplies?: Array<{ keyword: string; reply: string; match?: "contains" | "exact" }>;
   /** 每聊天长期记忆开关。 */
   memoryEnabled?: boolean;
   /** 主动消息每日配额（0=不限）。 */

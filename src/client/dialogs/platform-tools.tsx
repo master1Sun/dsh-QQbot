@@ -18,8 +18,9 @@ import { DEFAULT_ESCALATION, escalateDuration, type EscalateMode } from "../../s
 import { useGroupInfos } from "../group-info.js";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
 import type { RpcCall } from "../types.js";
-import { SettingRow, errText, formatTime, val } from "../ui.js";
+import { editRow, errText, formatTime, val } from "../ui.js";
 import { AiChatPanel } from "./ai-chat-panel.js";
+import { AutoReplyManager } from "../views/auto-reply-manager.js";
 
 /** 把已知平台错误码翻译成可操作的中文/英文提示，其余原样返回。 */
 function friendlyError(message: string): string {
@@ -142,10 +143,12 @@ interface JoinAutoLog {
 export interface PlatformFocus {
   nav: string;
   joinTab?: "auto" | "manual" | "records";
-  modTab?: "config" | "logs" | "muted";
+  modTab?: "config" | "logs" | "muted" | "autoReply";
 }
 
-export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedded, group: groupProp, onGroupChange }: {
+type ModTab = NonNullable<PlatformFocus["modTab"]>;
+
+export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedded, group: groupProp, onGroupChange, groupOverrides, onSaveAutoReplies }: {
   rpcCall: RpcCall;
   appId: string;
   groups: string[];
@@ -158,6 +161,10 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   /** 控制台持有的选中群：切换菜单后仍保留，避免每次重新选群。 */
   group?: string;
   onGroupChange?: (g: string) => void;
+  /** 按群覆盖配置：关键词回复 Tab 读取 groupOverrides[群].autoReplies。 */
+  groupOverrides?: Record<string, Record<string, unknown>>;
+  /** 保存某群的关键词规则（写回 groupOverrides[群].autoReplies）。 */
+  onSaveAutoReplies?: (openid: string, rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => Promise<{ ok: boolean; error?: string }>;
 }) {
   useLocale(); // 跟随宿主语言
   const [busy, setBusy] = React.useState("");
@@ -185,13 +192,16 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
       ...extra,
     }, busy === key ? t("common.loading") : label);
 
-  // ── 群候选：配置白名单 + 归档出现过的群 ──────────────────────────────────
+  // ── 群候选：配置白名单 + 归档出现过的群 + 已配置覆盖的群 ──────────────────
   const [groupOptions, setGroupOptions] = React.useState<GroupOption[]>([]);
   const groupsKey = groups.join("\u0000");
+  const overrideIdsKey = Object.keys(groupOverrides ?? {}).join("\u0000");
   React.useEffect(() => {
     let alive = true;
     // allowGroups 缺省是 ["*"]（表示不限群），不是真实群号，别塞进选择器。
-    const opts: GroupOption[] = groups
+    // 已配置覆盖（含关键词规则）的群也要可选，否则按群配过却找不到入口。
+    const ids = [...new Set([...groups, ...Object.keys(groupOverrides ?? {})])];
+    const opts: GroupOption[] = ids
       .filter((g) => g && g.trim() !== "*")
       .map((g) => ({ value: g, label: g, source: "config" as const }));
     setGroupOptions(opts);
@@ -218,7 +228,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
       }).catch(() => undefined);
     }
     return () => { alive = false; };
-  }, [rpcCall, appId, groupsKey]);
+  }, [rpcCall, appId, groupsKey, overrideIdsKey]);
 
   // 与归档弹窗共用群资料缓存：下拉里显示真实群名 + 人数徽标，失败时回退原标签。
   const groupInfoMap = useGroupInfos(rpcCall, appId, groupOptions.map((o) => o.value));
@@ -353,7 +363,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   /** 本次指针交互是否真的拖动过（拖动结束的 click 不应误触焦点切换）。 */
   const movedRef = React.useRef(false);
   /** AI 审核面板内层 tab：审核配置 / 处罚记录 / 禁言成员。 */
-  const [modInnerTab, setModInnerTab] = React.useState<NonNullable<PlatformFocus["modTab"]>>(focus?.modTab ?? "config");
+  const [modInnerTab, setModInnerTab] = React.useState<ModTab>(focus?.modTab ?? "config");
   const loadModeration = () => void run("mod.get", async () => {
     if (!group) throw new Error(t("pt.groupNoSelect"));
     const res = await rpcCall("moderation.config.get", { appId, groupOpenid: group });
@@ -865,6 +875,8 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   // ── 左侧分组导航：与频道管理一致，分「群聊 / 通用」两大组，组内再列细项 ────
   // 统一 navKey："g:<群聊细项>" / "g:assistant"（执行记录）/ "u:<通用细项>"。
   const [navKey, setNavKey] = React.useState(focus?.nav ?? "g:info");
+  /** 群规审核左栏的群列表搜索词。 */
+  const [modGroupQuery, setModGroupQuery] = React.useState("");
 
   /** pane 内二级标签导航条（审核配置 / 入群审批各自内部切换用）。 */
   const subNav = (
@@ -880,6 +892,16 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     }, tab.label)));
 
   // ── 群聊管理：各子标签内容 ────────────────────────────────────────────────
+  /** 与定时消息编辑表单同款的分区卡片：左侧竖向步骤条（编号由 CSS counter 生成）+ 右侧标题/说明/内容。 */
+  const modSection = (title: string, desc: string, ...content: React.ReactNode[]) =>
+    h("div", { className: "qbot-schedStep" },
+      h("span", { className: "qbot-schedStepRail", "aria-hidden": "true" }),
+      h("section", { className: "qbot-schedSection" },
+        h("header", { className: "qbot-schedSectionHead" },
+          h("span", { className: "qbot-schedSectionTitle" }, title),
+          desc ? h("span", { className: "qbot-schedSectionDesc" }, desc) : null),
+        h("div", { className: "qbot-schedSectionBody" }, ...content)));
+
   /** 审核配置：分组头（色条 + 标题 + 副标题）。 */
   const modGroupHead = (title: string, desc: string) =>
     h("div", { className: "qbot-ptModGroupHead" },
@@ -908,28 +930,42 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   };
 
   /**
-   * 审核配置：一条朴素的设置清单。
-   * 与「配置」页共用 SettingRow：没有卡片、没有步骤号、没有状态徽标，说明能省就省。
+   * 审核配置：顶部 Hero 状态卡（图标 + 徽标 + 摘要 + 醒目开关）+ 设置清单。
+   * 与「入群审批」共用 Hero 视觉语言：开启时整卡高亮，一眼看清审核是否在运行。
    */
   const modConfigPane = !modCfgLoaded
     ? h("div", { className: "qbot-settingDesc" }, t("common.loading"))
     : h("div", { className: "qbot-ptModCfg" },
-        h("div", { className: "qbot-settingList" },
-          SettingRow({
-            rowKey: "modEnabled",
-            label: t("pt.modEnableCheck"),
-            control: h("input", {
-              type: "checkbox", className: "qbot-switch",
-              checked: modCfg.enabled, disabled: !canAdmin,
-              onChange: (e: any) => setModCfg((c) => ({ ...c, enabled: e.target.checked })),
-              "aria-label": t("pt.modEnableCheck"),
-            }),
-          }),
-          SettingRow({
-            rowKey: "modCats",
-            label: t("pt.modSecCats"),
-            wide: true,
-            control: h("div", { className: "qbot-ptModCats" },
+        h("div", { className: "qbot-editForm qbot-schedForm" },
+          // 卡片 1：审核总开关（原独立 Hero 卡融入步骤序列，与下面卡片竖着顺序排列）
+          h("div", { className: "qbot-schedStep" },
+            h("span", { className: "qbot-schedStepRail", "aria-hidden": "true" }),
+            h("section", { className: `qbot-schedSection qbot-ptModHeroCard${modCfg.enabled ? " is-on" : ""}` },
+              h("header", { className: "qbot-schedSectionHead qbot-ptModHeroHead" },
+                h("span", { className: "qbot-ptModHeroIcon", "aria-hidden": "true" }, modCfg.enabled ? "✓" : "◎"),
+                h("span", { className: "qbot-schedSectionTitle" }, t("pt.modHeroTitle")),
+                h("span", { className: `qbot-ptModStatus${modCfg.enabled ? " is-on" : " is-off"}` },
+                  h("span", { className: "qbot-ptModStatusDot" }),
+                  modCfg.enabled ? t("pt.modOn") : t("pt.modOff")),
+                h("label", { className: `qbot-ptJaEnableCheck qbot-ptModHeroSwitch${modCfg.enabled ? " is-on" : ""}` },
+                  h("input", {
+                    type: "checkbox", className: "qbot-checkbox",
+                    checked: modCfg.enabled, disabled: !canAdmin,
+                    onChange: (e: any) => setModCfg((c) => ({ ...c, enabled: e.target.checked })),
+                    "aria-label": t("pt.modEnableCheck"),
+                  }),
+                  h("span", { className: "qbot-ptJaEnableText" },
+                    h("strong", null, t("pt.modEnableCheck")),
+                    h("span", null, t("pt.modEnableRowDesc"))))),
+              h("div", { className: "qbot-schedSectionBody qbot-ptModHeroBody" },
+                h("div", { className: "qbot-ptModHeroDesc" }, t("pt.modHeroDesc")),
+                h("div", { className: "qbot-ptModHeroSummary" },
+                  h("span", null, fmt("pt.modHeroCats", String(modCfg.categories.length))),
+                  h("span", null, fmt("pt.modHeroMute", String(normalizeDuration(modCfg.durations).min), String(normalizeDuration(modCfg.durations).max))),
+                  modCfg.escalateEnabled ? h("span", null, t("pt.modHeroEsc")) : null)))),
+          // 卡片 1：违规类型
+          modSection(t("pt.modSecCats"), t("pt.modSecCatsDesc"),
+            h("div", { className: "qbot-ptModCats" },
               MOD_CATS.map((cat) => {
                 const on = modCfg.categories.includes(cat);
                 return h("label", { key: cat, className: "qbot-ptModCat" },
@@ -942,13 +978,10 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
                     })),
                   }),
                   h("span", null, t(`pt.modCat.${cat}`)));
-              })),
-          }),
-          SettingRow({
-            rowKey: "modRules",
-            label: t("pt.modSecRules"),
-            wide: true,
-            control: h("div", { className: "qbot-settingStack" },
+              }))),
+          // 卡片 2：自定义规则 + 规则自测
+          modSection(t("pt.modSecRules"), t("pt.modSecRulesDesc"),
+            h("div", { className: "qbot-settingStack" },
               h("textarea", {
                 className: "qbot-textarea", rows: 3,
                 value: modRulesText, placeholder: t("pt.modRulesPlaceholder"),
@@ -966,42 +999,35 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
               modTestResult
                 ? h("div", { className: "qbot-settingDesc" },
                     `${t(`pt.modLevel.${modTestResult.level}`)} · ${modTestResult.reason || t("pt.modTestNoReason")} · ${fmtDuration(modTestResult.minutes)}`)
-                : null),
-          }),
-          SettingRow({
-            rowKey: "modDur",
-            label: t("pt.modDurLabel"),
-            control: h("div", { className: "qbot-ptDurRange" },
+                : null)),
+          // 卡片 3：禁言时长
+          modSection(t("pt.modSecDuration"), "",
+            editRow(t("pt.modDurLabel"), "",
+              h("div", { className: "qbot-ptDurRange" },
+                h("input", {
+                  className: "qbot-settingInput", type: "number", min: 1, max: 43200,
+                  value: modCfg.durations.min, disabled: !canAdmin,
+                  onChange: (e: any) => setModCfg((c) => ({ ...c, durations: { ...c.durations, min: e.target.value } })),
+                  "aria-label": t("pt.modRangeFrom"),
+                }),
+                h("span", { className: "qbot-ptDurSep", "aria-hidden": "true" }, "~"),
+                h("input", {
+                  className: "qbot-settingInput", type: "number", min: 1, max: 43200,
+                  value: modCfg.durations.max, disabled: !canAdmin,
+                  onChange: (e: any) => setModCfg((c) => ({ ...c, durations: { ...c.durations, max: e.target.value } })),
+                  "aria-label": t("pt.modRangeTo"),
+                })))),
+          // 卡片 4：叠加惩罚
+          modSection(t("pt.modSecEscalate"), t("pt.modSecEscalateDesc"),
+            editRow(t("pt.modEscEnableCheck"), "",
               h("input", {
-                className: "qbot-settingInput", type: "number", min: 1, max: 43200,
-                value: modCfg.durations.min, disabled: !canAdmin,
-                onChange: (e: any) => setModCfg((c) => ({ ...c, durations: { ...c.durations, min: e.target.value } })),
-                "aria-label": t("pt.modRangeFrom"),
-              }),
-              h("span", { className: "qbot-ptDurSep", "aria-hidden": "true" }, "~"),
-              h("input", {
-                className: "qbot-settingInput", type: "number", min: 1, max: 43200,
-                value: modCfg.durations.max, disabled: !canAdmin,
-                onChange: (e: any) => setModCfg((c) => ({ ...c, durations: { ...c.durations, max: e.target.value } })),
-                "aria-label": t("pt.modRangeTo"),
+                type: "checkbox", className: "qbot-switch",
+                checked: modCfg.escalateEnabled, disabled: !canAdmin,
+                onChange: (e: any) => setModCfg((c) => ({ ...c, escalateEnabled: e.target.checked })),
+                "aria-label": t("pt.modEscEnableCheck"),
               })),
-          }),
-          SettingRow({
-            rowKey: "modEsc",
-            label: t("pt.modEscEnableCheck"),
-            control: h("input", {
-              type: "checkbox", className: "qbot-switch",
-              checked: modCfg.escalateEnabled, disabled: !canAdmin,
-              onChange: (e: any) => setModCfg((c) => ({ ...c, escalateEnabled: e.target.checked })),
-              "aria-label": t("pt.modEscEnableCheck"),
-            }),
-          }),
-          modCfg.escalateEnabled
-            ? SettingRow({
-                rowKey: "modEscOpts",
-                label: t("pt.modEscOptions"),
-                wide: true,
-                control: h("div", { className: "qbot-settingStack" },
+            modCfg.escalateEnabled
+              ? h("div", { className: "qbot-settingStack" },
                   h("div", { className: "qbot-ptGrid" },
                     h("label", { className: "qbot-ptField qbot-ptFieldWide" },
                       h("span", null, t("pt.modEscMode")),
@@ -1048,21 +1074,17 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
                       })
                     : null,
                   h("div", { className: "qbot-settingDesc" },
-                    `${fmt("pt.modEscPreview", fmtDuration(rangeMid(modCfg.durations)))} ${modEscPreview()}`)),
-              })
-            : null,
-          SettingRow({
-            rowKey: "modWhite",
-            label: t("pt.modSecWhite"),
-            wide: true,
-            control: h("textarea", {
+                    `${fmt("pt.modEscPreview", fmtDuration(rangeMid(modCfg.durations)))} ${modEscPreview()}`))
+              : null),
+          // 卡片 5：免审名单
+          modSection(t("pt.modSecWhite"), t("pt.modSecWhiteDesc"),
+            h("textarea", {
               className: "qbot-textarea", rows: 2,
               value: modWhiteText, placeholder: t("pt.modWhitePlaceholder"),
               disabled: !canAdmin,
               onChange: (e: any) => setModWhiteText(e.target.value),
-            }),
-          })),
-        h("div", { className: "qbot-settingActions" },
+            }))),
+        h("div", { className: "qbot-ptModFormFoot" },
           adminBtn("mod.save", t("common.save"), saveModeration, true)));
 
   /** 处罚记录 pane：概览统计 + 时间线卡片（仅最近 30 条）。 */
@@ -1231,26 +1253,44 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
           h("strong", null, t("pt.modLogsEmpty")),
           h("span", null, t("pt.modLogsEmptyDesc"))));
 
-  /** 禁言批量按钮：等宽、未勾选/无权限时禁用，避免点击时文案变化造成布局抖动。 */
-  const mutedActionBtn = (key: string, label: string, variant: string, onClick: () => void) =>
+  /** 禁言批量按钮：图标 + 文案，等宽；未勾选/无权限时禁用，避免点击时文案变化造成布局抖动。 */
+  const mutedActionBtn = (key: string, icon: string, label: string, variant: string, onClick: () => void) =>
     h("button", {
       type: "button",
-      className: `qbot-btn qbot-ptMutedBtn${variant ? ` ${variant}` : ""}`,
+      className: `qbot-btn qbot-ptMuteBtn${variant ? ` ${variant}` : ""}`,
       disabled: busy === key || !canAdmin || mutedChecked.size === 0,
       title: !canAdmin ? t("pt.permNeedAdmin") : !mutedChecked.size ? t("pt.needSelectMember") : undefined,
       onClick,
-    }, busy === key ? t("common.loading") : label);
+    },
+      h("span", { className: "qbot-ptMuteBtnIcon", "aria-hidden": "true" }, icon),
+      h("span", null, busy === key ? t("common.loading") : label));
 
-  /** 禁言成员 pane：当前被禁言成员 + 勾选后续费/减轻/解除。 */
-  const mutedPane = h("div", { className: "qbot-ptModCfg" },
-    h("div", { className: "qbot-ptModLogHead" },
-      h("div", { className: "qbot-ptModLogHeadText" },
-        h("strong", null, t("pt.mutedTitle")),
-        h("span", null, t("pt.mutedHint")))),
+  /** 距到期的剩余时长文案；已过期返回 "已到期"。 */
+  const muteRemain = (iso?: string): string => {
+    if (!iso) return "";
+    const ms = new Date(iso).getTime() - Date.now();
+    if (!Number.isFinite(ms)) return "";
+    if (ms <= 0) return t("pt.muteExpired");
+    return fmt("pt.muteRemain", fmtDuration(Math.ceil(ms / 60000)));
+  };
+
+  /** 禁言成员 pane：Hero 概览 + 批量操作卡 + 成员卡片墙。 */
+  const mutedPane = h("div", { className: "qbot-ptModCfg qbot-ptMutePane" },
+    // Hero 概览：图标 + 标题 + 说明，右侧统计胶囊。
+    h("div", { className: `qbot-ptMuteHero${muted.length ? " is-on" : ""}` },
+      h("div", { className: "qbot-ptMuteHeroMain" },
+        h("div", { className: "qbot-ptMuteHeroTitle" },
+          h("span", { className: "qbot-ptMuteHeroIcon", "aria-hidden": "true" }, "◷"),
+          h("strong", null, t("pt.mutedTitle"))),
+        h("div", { className: "qbot-ptMuteHeroDesc" }, t("pt.mutedHint"))),
+      h("div", { className: "qbot-ptMuteHeroStats" },
+        h("span", null, fmt("pt.muteTotalCount", String(muted.length))),
+        h("span", { className: mutedChecked.size ? "is-on" : "" }, fmt("pt.selectedCount", mutedChecked.size)))),
     mutedLoaded && muted.length
       ? h(React.Fragment, null,
-          h("div", { className: "qbot-ptMutedOps" },
-            h("div", { className: "qbot-ptMutedOpsTop" },
+          // 批量操作卡
+          h("div", { className: "qbot-ptMuteOps" },
+            h("div", { className: "qbot-ptMuteOpsTop" },
               h("label", { className: "qbot-ptMutedCheck" },
                 h("input", { type: "checkbox", className: "qbot-checkbox",
                   checked: mutedChecked.size > 0 && muted.every((m) => mutedChecked.has(m.member_openid)),
@@ -1261,9 +1301,6 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
                     return next;
                   }) }),
                 h("span", null, t("pt.selectAll"))),
-              // 常驻固定宽度：勾选数变化只改文字，不再让后续控件左右跳动。
-              h("span", { className: `qbot-ptMutedCount${mutedChecked.size ? " is-on" : ""}` },
-                fmt("pt.selectedCount", mutedChecked.size)),
               h("span", { className: "qbot-ptMutedOpsSpacer" }),
               h("label", { className: "qbot-ptMutedDuration" },
                 h("span", null, t("pt.muteAdjustDuration")),
@@ -1271,47 +1308,77 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
                   onChange: (e: any) => setMuteAdjustMinutes(Number(e.target.value)), "aria-label": t("pt.muteAdjustDuration") },
                   [10, 30, 60, 360, 1440, 43200].map((m) =>
                     h("option", { key: m, value: String(m) }, m < 60 ? fmt("pt.muteMinutes", m) : m < 1440 ? fmt("pt.muteHours", m / 60) : fmt("pt.muteDays", m / 1440)))))),
-            h("div", { className: "qbot-ptMutedOpsActions" },
-              mutedActionBtn("mod.muteRenew", t("pt.mutedRenew"), "qbot-btnPrimary", () => adjustMuted(muteAdjustMinutes)),
-              mutedActionBtn("mod.muteReduce", t("pt.mutedReduce"), "", () => adjustMuted(-muteAdjustMinutes)),
-              mutedActionBtn("mod.muteUn", t("pt.unmuteBtn"), "qbot-btnDanger", unmuteMuted))),
-          h("div", { className: "qbot-ptMutedList" },
-            muted.map((m) => h("label", { key: m.member_openid, className: `qbot-ptMutedRow${mutedChecked.has(m.member_openid) ? " is-on" : ""}` },
-              h("input", { type: "checkbox", className: "qbot-checkbox",
-                checked: mutedChecked.has(m.member_openid),
-                onChange: () => toggleMutedCheck(m.member_openid) }),
-              h("span", { className: "qbot-ptMutedAvatar", "aria-hidden": "true" },
-                (m.username || m.member_openid).slice(0, 1).toUpperCase()),
-              h("span", { className: "qbot-ptMutedWho" },
-                m.username || m.member_openid.slice(0, 10) + "…"),
-              h("span", { className: "qbot-ptMutedExpire" },
-                `${t("pt.mutedUntil")} ${fmtExpire(m.mute_expire_at)}`)))))
+            h("div", { className: "qbot-ptMuteOpsActions" },
+              mutedActionBtn("mod.muteRenew", "＋", t("pt.mutedRenew"), "qbot-btnPrimary", () => adjustMuted(muteAdjustMinutes)),
+              mutedActionBtn("mod.muteReduce", "−", t("pt.mutedReduce"), "qbot-btnWarn", () => adjustMuted(-muteAdjustMinutes)),
+              mutedActionBtn("mod.muteUn", "✕", t("pt.unmuteBtn"), "qbot-btnDanger", unmuteMuted))),
+          // 成员卡片墙
+          h("div", { className: "qbot-ptMuteGrid" },
+            muted.map((m) => {
+              const checked = mutedChecked.has(m.member_openid);
+              const remain = muteRemain(m.mute_expire_at);
+              return h("label", { key: m.member_openid, className: `qbot-ptMuteCard${checked ? " is-on" : ""}` },
+                h("div", { className: "qbot-ptMuteCardTop" },
+                  h("input", { type: "checkbox", className: "qbot-checkbox",
+                    checked: checked,
+                    onChange: () => toggleMutedCheck(m.member_openid) }),
+                  h("span", { className: "qbot-ptMuteAvatar", "aria-hidden": "true" },
+                    (m.username || m.member_openid).slice(0, 1).toUpperCase()),
+                  h("span", { className: "qbot-ptMuteWho" },
+                    m.username || m.member_openid.slice(0, 10) + "…")),
+                h("div", { className: "qbot-ptMuteCardFoot" },
+                  h("span", { className: "qbot-ptMuteExpire" },
+                    t("pt.mutedUntil"), " ", fmtExpire(m.mute_expire_at)),
+                  remain ? h("span", { className: "qbot-ptMuteRemain" }, remain) : null));
+            })))
       : h("div", { className: "qbot-ptModLogEmpty" },
           h("span", { className: "qbot-ptModLogEmptyIcon", "aria-hidden": "true" }, "◎"),
           h("strong", null, t("pt.mutedEmpty")),
           h("span", null, t("pt.mutedEmptyDesc"))));
 
+  /** 关键词回复子 Tab：规则只存当前群的 groupOverrides[群].autoReplies，与其它群互不影响。 */
+  const autoReplyPane = h(AutoReplyManager, {
+    rules: (Array.isArray(groupOverrides?.[group]?.autoReplies) ? groupOverrides[group].autoReplies : []) as Array<{ keyword: string; reply: string; match: "contains" | "exact" }>,
+    groupName: groupInfoMap[group]?.group_name || group,
+    onSave: async (rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => {
+      if (!group) return { ok: false, error: t("pt.groupNoSelect") };
+      if (!onSaveAutoReplies) return { ok: false, error: t("common.operationFailed") };
+      return onSaveAutoReplies(group, rules);
+    },
+    onNotify: (text: string, tone?: "success" | "error") => onNotify?.(text, tone ?? "success"),
+  });
+
   const modTabs = [
     { key: "config", label: t("pt.modTabConfig") },
     { key: "logs", label: t("pt.modTabLogs") },
     { key: "muted", label: t("pt.modTabMuted") },
+    { key: "autoReply", label: t("ar.nav") },
   ];
-  const pickModTab = (k: string) => setModInnerTab(k as "config" | "logs" | "muted");
+  const pickModTab = (k: string) => setModInnerTab(k as ModTab);
 
-  const moderationBody = !group
+  // 权限闸门（未选群 / 检测中 / 出错 / 非管理员）：关键词回复是机器人侧配置，不需要管理员，跳过权限检查。
+  const moderationGate = !group
       ? h("div", { className: "qbot-ptEmpty" },
           h("span", { className: "qbot-ptEmptyIcon" }, "⌁"),
           h("span", null, t("pt.groupNoSelect")))
-      : perm === "checking" || perm === "idle"
-        ? h("div", { className: "qbot-ptPermTip" }, t("pt.permChecking"))
-        : perm === "error"
-          ? h("div", { className: "qbot-ptPermTip" }, fmt("pt.permUnknown", permMsg))
-          : perm !== "admin"
-            ? h("div", { className: "qbot-ptPermTip" }, t("pt.modNeedAdmin"))
-            : h(React.Fragment, null,
-                subNav(modTabs, modInnerTab, pickModTab),
-                h("div", { className: "qbot-ptModPane" },
-                  modInnerTab === "config" ? modConfigPane : modInnerTab === "logs" ? modLogsPane : mutedPane));
+      : modInnerTab === "autoReply"
+        ? null
+        : perm === "checking" || perm === "idle"
+          ? h("div", { className: "qbot-ptPermTip" }, t("pt.permChecking"))
+          : perm === "error"
+            ? h("div", { className: "qbot-ptPermTip" }, fmt("pt.permUnknown", permMsg))
+            : perm !== "admin"
+              ? h("div", { className: "qbot-ptPermTip" }, t("pt.modNeedAdmin"))
+              : null;
+  const moderationTabBar = subNav(modTabs, modInnerTab, pickModTab);
+  const moderationPane = modInnerTab === "autoReply"
+    ? autoReplyPane
+    : h("div", { className: "qbot-ptModPane" },
+        modInnerTab === "config" ? modConfigPane : modInnerTab === "logs" ? modLogsPane : mutedPane);
+  // 弹窗/普通场景：tab 栏 + 内容（tab 跟随内容滚动）。
+  const moderationBody = moderationGate ?? h(React.Fragment, null, moderationTabBar, moderationPane);
+  // 嵌入控制台两列场景：tab 栏被提到 sticky 头部，这里只留内容。
+  const moderationBodyNoTabs = moderationGate ?? moderationPane;
 
   /** 入群 AI 自动审批 pane：与 AI 审核一致的 Hero + 分组步骤 + 沉底保存布局。 */
   const joinAutoPane = h(React.Fragment, null,
@@ -1781,6 +1848,14 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     if (!group) lastPermGroup.current = "";
   }, [group, checkPerm]);
 
+  // 群规审核：默认选中列表里的第一个群，避免右侧空白（仅嵌入控制台、当前无选中群时）。
+  // 群列表异步到达后才有可能选中，故依赖 displayOptions。
+  React.useEffect(() => {
+    if (embedded && activeKey === "moderation" && !group && displayOptions.length > 0) {
+      setGroup(displayOptions[0].value);
+    }
+  }, [embedded, activeKey, group, displayOptions, setGroup]);
+
   // 选群 / 切换左侧导航 / 切换子标签后自动加载当前面板数据，不再需要手点「加载」按钮。
   // 切面板、切群、切子标签、权限从 checking 变为 admin 都会触发；assistant（执行记录）由组件自转。
   React.useEffect(() => {
@@ -1813,6 +1888,38 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     }
   }, [activeKey, group, isGroupScope, canAdmin, jaInnerTab, modInnerTab]);
 
+  // 群规审核左栏：可搜索的群列表，点击切群（与顶部 GroupPicker 共用 pickGroup 清理逻辑）。
+  const modGroupQ = modGroupQuery.trim().toLowerCase();
+  const modGroupList = modGroupQ
+    ? displayOptions.filter((o) => o.value.toLowerCase().includes(modGroupQ) || o.label.toLowerCase().includes(modGroupQ))
+    : displayOptions;
+  const modGroupRail = h("aside", { className: "qbot-ptModRail" },
+    h("div", { className: "qbot-ptModRailHead" },
+      h("span", { className: "qbot-ptModRailIcon", "aria-hidden": "true" }, "▦"),
+      h("strong", null, t("pt.modGroupListTitle")),
+      h("span", { className: "qbot-ptModRailCount" }, String(displayOptions.length))),
+    h("input", {
+      className: "qbot-settingInput qbot-ptModRailSearch", value: modGroupQuery,
+      placeholder: t("pt.modGroupSearch"), "aria-label": t("pt.modGroupSearch"),
+      onChange: (e: any) => setModGroupQuery(e.target.value),
+    }),
+    h("div", { className: "qbot-ptModRailList" },
+      modGroupList.length
+        ? modGroupList.map((o) => h("button", {
+            key: o.value, type: "button",
+            className: `qbot-ptModRailItem${o.value === group ? " is-on" : ""}`,
+            onClick: () => pickGroup(o.value), title: o.value,
+            "aria-current": o.value === group ? "true" : undefined,
+          },
+            h("span", { className: "qbot-ptModRailAvatar", "aria-hidden": "true" }, (o.label || o.value).slice(0, 1).toUpperCase()),
+            h("span", { className: "qbot-ptModRailText" },
+              h("span", { className: "qbot-ptModRailName" }, o.label),
+              h("span", { className: "qbot-ptModRailId qbot-mono" }, o.value)),
+            o.memberNum
+              ? h("span", { className: "qbot-convGroupMembers" }, fmt("archive.groupMembersShort", String(o.memberNum)))
+              : null))
+        : h("div", { className: "qbot-ptModRailEmpty" }, t("pt.modGroupEmpty"))));
+
   return h("div", { className: `qbot-ptLayout${embedded ? " is-embedded" : ""}` },
     // ══ 左侧分组导航（群聊 / 通用 两大组，与频道管理同款） ════════════════════
     embedded ? null : h("nav", { className: "qbot-ptNav", role: "tablist", "aria-label": t("pt.tabTitle") },
@@ -1828,38 +1935,52 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
           h("span", null, item.label))))))
 
     // ══ 右侧内容 ══════════════════════════════════════════════════════════════
-    , h("div", { className: "qbot-ptContent" },
-      isGroupScope
-        ? h(React.Fragment, null,
-            // 选群卡片：群聊组内细项共用（执行记录也按群过滤）；指令面板作用于全部群，无需选群。
-            activeKey === "panels" ? null : h("div", { className: "qbot-ptPickCard" },
-              h("div", { className: "qbot-ptStepTag" }, t("pt.stepPick")),
-              h("div", { className: "qbot-ptRow" },
-                h(GroupPicker, {
-                  value: group, options: displayOptions, onChange: pickGroup,
-                  placeholder: t("pt.groupPlaceholder"), label: t("pt.groupPickerTitle"),
-                }),
-                group ? h("span", { className: "qbot-ptGroupId", title: group }, group) : null),
-              permBanner,
-              !canAdmin && perm === "member"
-                ? h("div", { className: "qbot-ptPermTip" }, t("pt.permDeniedTip"))
-                : null),
-            activeKey === "assistant"
-              ? h(AiChatPanel, {
-                  key: group || "nogroup",
-                  rpcCall,
-                  appId,
-                  scope: "group",
-                  groupOpenid: group || "",
-                })
-              : activeKey === "panels"
-                ? h("div", { className: "qbot-ptSubPane" }, activeGroupPane.body)
-                : group
+    , h("div", { className: `qbot-ptContent${embedded && activeKey === "moderation" ? " is-twoCol" : ""}` },
+      // 群规审核（嵌入控制台）：左栏群列表 + 右栏内容，默认选中第一个群。
+      embedded && activeKey === "moderation"
+        ? h("div", { className: "qbot-ptModTwoCol" },
+            modGroupRail,
+            h("div", { className: "qbot-ptModMain" },
+              // 权限条 + tab 栏吸顶：滚动时固定在顶部；切换子 Tab 时权限条保持常驻，
+              // 不随 modInnerTab 变化隐藏/出现，避免切换时这块跳动。
+              h("div", { className: "qbot-ptModSticky" },
+                permBanner,
+                !canAdmin && perm === "member"
+                  ? h("div", { className: "qbot-ptPermTip" }, t("pt.permDeniedTip"))
+                  : null,
+                moderationTabBar),
+              h("div", { className: "qbot-ptSubPane" }, moderationBodyNoTabs)))
+        : isGroupScope
+          ? h(React.Fragment, null,
+              // 选群卡片：群聊组内细项共用（执行记录也按群过滤）；指令面板作用于全部群，无需选群。
+              activeKey === "panels" ? null : h("div", { className: "qbot-ptPickCard" },
+                h("div", { className: "qbot-ptStepTag" }, t("pt.stepPick")),
+                h("div", { className: "qbot-ptRow" },
+                  h(GroupPicker, {
+                    value: group, options: displayOptions, onChange: pickGroup,
+                    placeholder: t("pt.groupPlaceholder"), label: t("pt.groupPickerTitle"),
+                  }),
+                  group ? h("span", { className: "qbot-ptGroupId", title: group }, group) : null),
+                permBanner,
+                canAdmin || perm !== "member"
+                  ? null
+                  : h("div", { className: "qbot-ptPermTip" }, t("pt.permDeniedTip"))),
+              activeKey === "assistant"
+                ? h(AiChatPanel, {
+                    key: group || "nogroup",
+                    rpcCall,
+                    appId,
+                    scope: "group",
+                    groupOpenid: group || "",
+                  })
+                : activeKey === "panels"
                   ? h("div", { className: "qbot-ptSubPane" }, activeGroupPane.body)
-                  : h("div", { className: "qbot-ptEmpty" },
-                      h("span", { className: "qbot-ptEmptyIcon" }, "⌁"),
-                      h("span", null, t("pt.groupEmpty"))))
-        : h("div", { className: "qbot-ptSubPane" }, activeGeneralPane.body)));
+                  : group
+                    ? h("div", { className: "qbot-ptSubPane" }, activeGroupPane.body)
+                    : h("div", { className: "qbot-ptEmpty" },
+                        h("span", { className: "qbot-ptEmptyIcon" }, "⌁"),
+                        h("span", null, t("pt.groupEmpty"))))
+          : h("div", { className: "qbot-ptSubPane" }, activeGeneralPane.body)));
 }
 
 /** 群资料的一个只读字段。 */

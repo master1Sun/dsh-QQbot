@@ -17,7 +17,7 @@
  *
  * 写入失败只告警，不影响收发主流程。
  */
-import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pluginDataDir } from "./store-file.js";
@@ -516,6 +516,34 @@ export async function listArchiveChats(opts: { bot?: string; limit?: number } = 
   return { chats, moreAvailable: map.size > chats.length };
 }
 
+/** 递归统计归档目录占用的磁盘字节数与文件数（含月份文件 + 媒体 + _legacy）。 */
+async function archiveStorage(dir = archiveRoot()): Promise<{ bytes: number; files: number }> {
+  let bytes = 0;
+  let files = 0;
+  let entries: import("node:fs").Dirent[] = [];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return { bytes: 0, files: 0 };
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    try {
+      if (entry.isDirectory()) {
+        const sub = await archiveStorage(path);
+        bytes += sub.bytes;
+        files += sub.files;
+      } else if (entry.isFile()) {
+        bytes += (await stat(path)).size;
+        files += 1;
+      }
+    } catch {
+      // 单个文件不可读（被占用/权限）：跳过，不影响整体统计
+    }
+  }
+  return { bytes, files };
+}
+
 export interface ArchiveStats {
   total: number;
   chats: number;
@@ -525,6 +553,10 @@ export interface ArchiveStats {
   scopes: { group: number; c2c: number };
   months: Array<{ month: string; count: number }>;
   topChats: Array<{ chat: string; scope: "group" | "c2c"; name: string; count: number }>;
+  /** 归档目录占用磁盘字节数（含媒体与 _legacy）。 */
+  bytes: number;
+  /** 归档目录文件数。 */
+  files: number;
 }
 
 /** 运营总览用：一次扫描聚合归档的消息分类、会话来源、月份与活跃会话。 */
@@ -568,8 +600,11 @@ export async function archiveStats(bot = ""): Promise<ArchiveStats> {
     }
   }
   const list = [...chats.entries()].map(([chat, v]) => ({ chat, ...v }));
+  const storage = await archiveStorage();
   return {
     total,
+    bytes: storage.bytes,
+    files: storage.files,
     chats: list.length,
     groups: list.filter((c) => c.scope === "group").length,
     dmChats: list.filter((c) => c.scope === "c2c").length,
@@ -671,6 +706,74 @@ export async function removeArchiveChat(opts: { bot?: string; chat?: string; mon
     // 目录不存在或不可读：忽略
   }
   // 清理不再被引用的图片文件（同一张图被其它记录引用时保留）。
+  await cleanupOrphanMedia(mediaCandidates);
+  return { removed, filesDeleted };
+}
+
+// ── 保留期清理（retention）──────────────────────────────────────────────────
+
+/**
+ * 纯函数：给定当前时刻与保留月数，返回保留窗口的下界月份 `YYYY-MM`（含）。
+ * 早于该月份的归档一律清理；返回 null 表示不清理。
+ *
+ * 规则（保守，绝不误删当月）：
+ *  - retentionMonths <= 0 → null（默认，历史永久保留）；
+ *  - retentionMonths = 1 → 下界即当前月，删除此前所有月份；
+ *  - retentionMonths = N → 保留当前月及此前 N-1 个月，删除更早的。
+ *
+ * 月份按北京时间自然月计算；`YYYY-MM` 字典序即时间序，与当月天数无关。
+ */
+export function archiveCutoffMonth(now: Date, retentionMonths: number, shanghaiOffsetMs = 8 * 3600 * 1e3): string | null {
+  if (!Number.isFinite(retentionMonths) || retentionMonths <= 0) return null;
+  const keep = Math.max(1, Math.floor(retentionMonths));
+  const local = new Date(now.getTime() + shanghaiOffsetMs);
+  const total = local.getUTCFullYear() * 12 + local.getUTCMonth();
+  const cutoff = total - (keep - 1);
+  return `${Math.floor(cutoff / 12)}-${String((((cutoff % 12) + 12) % 12) + 1).padStart(2, "0")}`;
+}
+
+export interface PruneArchiveResult {
+  /** 删除的记录条数。 */
+  removed: number;
+  /** 删除的月份文件（相对路径）。 */
+  filesDeleted: string[];
+}
+
+/**
+ * 按保留月数清理过期归档：删除整月文件 + 清孤儿媒体 + 移除空目录。
+ * 默认 retentionMonths<=0 时不做事，行为与旧版完全一致。
+ * 以北京时间自然月计算，只删严格早于保留窗口的月份，当月与窗口内月份一律保留。
+ */
+export async function pruneArchive(retentionMonths: number, now = new Date(), shanghaiOffsetMs = 8 * 3600 * 1e3): Promise<PruneArchiveResult> {
+  const cutoffKey = archiveCutoffMonth(now, retentionMonths, shanghaiOffsetMs);
+  if (!cutoffKey) return { removed: 0, filesDeleted: [] };
+  await ensureMigration();
+  const expired = (await listMonthFiles()).filter((f) => f.month < cutoffKey);
+  if (expired.length === 0) return { removed: 0, filesDeleted: [] };
+
+  let removed = 0;
+  const filesDeleted: string[] = [];
+  const mediaCandidates = new Set<string>();
+  const emptiedDirs = new Set<string>();
+  for (const file of expired) {
+    for (const line of await readLines(file.path)) {
+      const rec = safeParseRecord(line);
+      removed += 1;
+      for (const m of mediaFilesOf(rec)) mediaCandidates.add(`${m.kind}:${m.file}`);
+    }
+    await rm(file.path, { force: true });
+    filesDeleted.push(file.rel);
+    emptiedDirs.add(file.chatDir);
+  }
+  // 会话目录若已无月份文件则移除。
+  for (const dir of emptiedDirs) {
+    try {
+      const dirPath = join(archiveRoot(), dir);
+      if ((await readdir(dirPath)).length === 0) await rm(dirPath, { recursive: true, force: true });
+    } catch {
+      // 目录不存在或不可读：忽略
+    }
+  }
   await cleanupOrphanMedia(mediaCandidates);
   return { removed, filesDeleted };
 }

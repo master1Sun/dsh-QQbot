@@ -52,6 +52,11 @@ export interface PassiveReplyRecord {
   silentOk?: boolean;
   /** 产生本条回复的定时任务 id（静默时用于把跳过原因写回任务条目）。 */
   scheduleId?: string;
+  /**
+   * 定时任务群聊合成事件：最终投递时 @全体成员。
+   * 标记由回复泵注入到首片内容，避免模型把它当正文生成。
+   */
+  atEveryone?: boolean;
 }
 
 /** 本 turn 的发送状态（「边生成边发」用）。 */
@@ -197,6 +202,11 @@ export interface QqMessagePayload {
    * 静默被拦下时据此把「跳过原因」写回对应任务（设置页可见）。
    */
   __scheduleId?: string;
+  /**
+   * 定时任务合成事件：最终投递时 @全体成员（仅群聊）。
+   * 元数据走事件体，不写进 prompt，避免模型把它当正文复述。
+   */
+  __atEveryone?: boolean;
   /**
    * 消息场景（引用消息的关键字段）：QQ 客户端引用/回复时在此带索引键，
    * ext 元素形如 `msg_idx=REFIDX_xxx`（本条）与 `ref_msg_idx=REFIDX_yyy`（被引用那条）。

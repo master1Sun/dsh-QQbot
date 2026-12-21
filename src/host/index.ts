@@ -53,6 +53,7 @@ import { createScriptGenerator, type ScriptGenerator, type ScriptGenLlm } from "
 import { sanitizeOutgoingText } from "./messaging/sanitize.js";
 import { registerQqbotTools } from "./chat/tools.js";
 import { ChatMemoryStore } from "./infra/memory.js";
+import { pruneArchive } from "./infra/archive.js";
 import { Outbox } from "./messaging/outbox.js";
 import { QuotaTracker } from "./infra/quota.js";
 import { handleRawEvent } from "./messaging/events.js";
@@ -61,6 +62,7 @@ import { GuildReplyService } from "./guild-reply/service.js";
 import { GuildKeywordService } from "./guild-keyword-mod/service.js";
 import { AiOpsService } from "./ai-ops/service.js";
 import type { ApprovalInteractionEvent } from "./messaging/approval.js";
+import { decisionToOutcome, describeApprovalRequest, type ApprovalOutcome } from "./messaging/approval.js";
 import { skipAnswer, type UserQuestionItem } from "./messaging/user-question.js";
 import { botRoleInGroup } from "./qq/group-role.js";
 import { effectiveReplyLimit } from "../shared/passive-reply.js";
@@ -358,6 +360,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
               : { user_openid: entry.openid, username: "定时任务" },
             __scheduled: true,
             __scheduleId: entry.id,
+            __atEveryone: isGroup && entry.atEveryone === true,
             __silentOk: opts.silentOk === true,
           },
         },
@@ -367,6 +370,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     } as never);
     return deliveryId;
   };
+  /** 群聊任务勾选 @全体时，在最终正文前注入平台标记。 */
+  const withAtEveryone = (entry: ScheduleEntry, text: string): string =>
+    entry.atEveryone === true && entry.scope === "group" ? `<qqbot-at-everyone />${text}` : text;
   const generateAndSend = async (entry: ScheduleEntry, bot: BotRuntime): Promise<string> => {
     // content 由「死句子」升级为「任务指令」：模型可自行取数、加工，并决定是否发送。
     return dispatchPrompt(bot, entry, scheduledPromptFor(entry.content, entry), { silentOk: true });
@@ -430,12 +436,12 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       }
       const text = sanitizeOutgoingText(finalText, { enabled: bot.config.sanitizeReplies });
       if (!text) return { skipped: true, reason: "加工结果经净化后为空，已跳过发送" };
-      await bot.client.sendText({ scope: entry.scope, openid: entry.openid }, text);
+      await bot.client.sendText({ scope: entry.scope, openid: entry.openid }, withAtEveryone(entry, text));
       return;
     }
     await bot.client.sendText(
       { scope: entry.scope, openid: entry.openid },
-      sanitizeOutgoingText(collected, { enabled: bot.config.sanitizeReplies })
+      withAtEveryone(entry, sanitizeOutgoingText(collected, { enabled: bot.config.sanitizeReplies }))
     );
   };
   // WebSocket 推送中枢：机器人增删 / 连接状态变化、定时任务到点触发结果时通知设置界面
@@ -721,6 +727,68 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     .on?.("user-questions/request", onUserQuestionRequest, { prepend: true });
 
   /**
+   * 把宿主 DSH 的「工具调用审批」（approval/request）接到 QQ 侧。
+   *
+   * 为什么必须接管：宿主有**两套**独立的审核瀑布——ask_user_question（上面已接）和
+   * 工具执行前的权限审批（本处）。后者默认由 Web 端 dsh-client-ui-approval 弹「允许/拒绝」
+   * 确认框；QQ 会话在后台跑，用户根本看不到那张框，turn 就一直挂着——表现就是
+   * 「需要审核就卡死、确认页面停在 QQ 上没回执」。
+   *
+   * 边界与 user-questions 一致：只认领能对应到 QQ 会话的请求（prepend 抢在 Web 回答者前），
+   * 一旦确认是 QQ 会话就**绝不 next()**；认不出才交回 Web 界面。任何失败都 fail closed
+   * 返回 rejected，绝不误放行一个 QQ 用户没看到的工具调用。
+   */
+  const onApprovalRequest = async (
+    request: {
+      agent?: { sessionId?: unknown; id?: unknown };
+      toolName?: unknown;
+      reason?: unknown;
+      displayReason?: unknown;
+      callId?: unknown;
+    } | undefined,
+    next: () => Promise<ApprovalOutcome>,
+  ): Promise<ApprovalOutcome> => {
+    const agent = request?.agent;
+    const idFromAgent = typeof agent?.sessionId === "string" ? agent.sessionId
+      : typeof agent?.id === "string" ? agent.id : "";
+    let found = idFromAgent ? chatForSession(idFromAgent) : null;
+    if (!found) {
+      const byIdentity = sessionIdForAgent(agent);
+      if (byIdentity) found = chatForSession(byIdentity);
+    }
+    if (!found || !found.target) {
+      const agentId = typeof agent?.id === "string" ? agent.id : "-";
+      const toolName = typeof request?.toolName === "string" ? request.toolName : "-";
+      logger.info(
+        "[dsh-qqbot] 收到工具审批但认不出是 QQ 会话，交回网页确认框"
+        + `（工具=${toolName} agent.sessionId=${idFromAgent || "-"} agent.id=${agentId}）`,
+      );
+      return next();
+    }
+    const { bot, target } = found;
+    const toolName = typeof request?.toolName === "string" && request.toolName.trim()
+      ? request.toolName.trim().slice(0, 120) : "敏感操作";
+    const why = describeApprovalRequest(request?.reason, request?.displayReason);
+    try {
+      logger.info(
+        `[dsh-qqbot] 工具审批转到 QQ chat=${target.scope}:${target.openid} 工具=${toolName}`,
+      );
+      const decision = await bot.approvals.request(target, {
+        title: `工具审批：${toolName}`,
+        description: why || "机器人请求执行一项敏感操作，请确认是否允许。",
+      });
+      return decisionToOutcome(decision);
+    } catch (error) {
+      logger.error("[dsh-qqbot] 工具审批转 QQ 失败，按拒绝返回（fail closed）:", error);
+      return "rejected";
+    }
+  };
+  // 与 user-questions 同理：必须 prepend 抢在 Web 回答者前，否则审批会渲染到网页，
+  // QQ 侧无人点确认框 → turn 挂死。
+  (ctx as unknown as { on?: (name: string, fn: unknown, options?: unknown) => unknown })
+    .on?.("approval/request", onApprovalRequest, { prepend: true });
+
+  /**
    * 把 webhook 运行时接入消息链路：注册规则后，onEvent 才会把 QQ 事件分发进会话。
    * 冷启动与后台自愈共用，避免「恢复了但规则没注册」这种半可用状态。
    */
@@ -802,9 +870,10 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
 
   // 扫码登录管理器：凭据落盘 + 写入机器人库（多机器人卡片）+ 热同步运行时。
   // source 是「接入平台标识」：QQ 扫码页把它原样传给 QueryBindStatus 校验，自造/未登记的值
-  // 会被判为过期（手机端显示「二维码失效」）。留空走官方默认（显示为第三方机器人，稳定可用）；
-  // 若已向腾讯登记自己的 bizId，可用 DSH_QQBOT_QR_SOURCE 覆盖。
-  const qrSource = process.env.DSH_QQBOT_QR_SOURCE?.trim() || "";
+  // 会被判为过期（手机端显示「二维码失效」）。默认 `dsh-qqbot` 是腾讯已登记的值，
+  // 扫码绑定后 QQ 侧会显示为「DeepSeek Harness」而非「未知 WebSocket 连接」；
+  // 留空则显示第三方机器人。若已向腾讯登记自己的 bizId，可用 DSH_QQBOT_QR_SOURCE 覆盖。
+  const qrSource = process.env.DSH_QQBOT_QR_SOURCE?.trim() || "dsh-qqbot";
   const qr = new QrLoginManager({
     source: qrSource,
     logger,
@@ -842,6 +911,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     guildReply: guildReplyService,
     guildKeyword: guildKeywordService,
     aiOps: aiOpsService,
+    memory,
     runtimeReady: () => Boolean(runtime),
     entryConfig,
     listModels: async () => {
@@ -1019,6 +1089,18 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
         "[dsh-qqbot] 已加载但未配置任何机器人：请在 DSH 设置页「QQ 机器人」扫码登录或填写 AppID/AppSecret（也可 dsh-qqbot login）",
       );
     }
+    // 启动时按保留期清理过期归档（默认 0=永久保留，行为不变）。
+    // 多机器人共享归档目录：取最宽松（最大）的保留月数，避免误删别的机器人想留的数据。
+    // 失败只告警，绝不阻塞主流程；sync 完成后 bot.config 才齐全。
+    const retention = Math.max(0, ...bots.list().map((b) => Number(b.config.archiveRetentionMonths) || 0));
+    if (retention <= 0) return;
+    void pruneArchive(retention).then((result) => {
+      if (result.filesDeleted.length) {
+        logger.info(`[dsh-qqbot] 归档保留期清理：删除 ${result.removed} 条记录 / ${result.filesDeleted.length} 个月份文件（保留 ${retention} 个月）`);
+      }
+    }).catch((error) => {
+      logger.warn("[dsh-qqbot] 归档保留期清理失败:", error);
+    });
   });
 
   return async () => {

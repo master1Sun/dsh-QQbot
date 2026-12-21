@@ -17,6 +17,7 @@
  */
 
 import { streamDiag } from "./stream-diag.js";
+import { withJitter } from "../qq/backoff.js";
 
 /** 流式消息的输入状态：1=生成中，10=生成结束。 */
 export type StreamInputState = "generating" | "done";
@@ -298,7 +299,7 @@ export class StreamPump {
         streamDiag(`frame-fail 已发=${this.#frames}帧 字数=${this.#sent.length} 失败帧index=${this.#index - 1} 原因=${reason.slice(0, 300)}`);
         return { ok: false, sent: this.#sent, messageId: this.#messageId };
       }
-      const delay = RATE_LIMIT_BACKOFF_MS[this.#rateLimitRetries]!;
+      const delay = withJitter(RATE_LIMIT_BACKOFF_MS[this.#rateLimitRetries]!);
       this.#rateLimitRetries += 1;
       this.#opts.logger.info(`[dsh-qqbot] 流式被限流，${delay}ms 后重试（第 ${this.#rateLimitRetries} 次）`);
       await new Promise((resolve) => setTimeout(resolve, delay));
