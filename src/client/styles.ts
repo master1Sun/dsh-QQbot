@@ -1055,30 +1055,38 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-textarea:focus { border-color: var(--q-business); box-shadow: 0 0 0 3px color-mix(in srgb, var(--q-business) 10%, transparent); }
 .qbot-textarea::placeholder { color: var(--dsw-alias-label-tertiary, #8f959e); font-family: inherit; }
 
-/* ── 按群覆盖弹窗：分组卡片 + 两列字段网格 ──────────────────────────────
-   旧版是「标签 / 控件 / 说明」单列竖排、控件固定 260px，右半边全空且纵向过长。
-   现在按语义分 4 组浅底卡片，组内两列（窄屏一列）通栏控件，标签与说明都收短。 */
-.qbot-ovModal { height: auto; max-height: min(86vh, 800px); }
-.qbot-ovModal .qbot-modalHead { padding-bottom: 12px; }
+/* ── 按群覆盖弹窗：12 栅格对称排版 + 分组序号层次 ────────────────────────
+   5 组浅底卡按语义自上而下，组头用「序号 + 标题 + 延伸线」建立层次；
+   组内统一 12 栅格，字段按 --ov-span 等分（1 项通栏 / 2 项各 6 / 3 项各 4 /
+   4 项各 3），每行铺满、左右对称，窄屏塌成单列。 */
+.qbot-ovModal { height: auto; max-height: min(88vh, 840px); }
+.qbot-ovModal .qbot-modalHead { padding-bottom: 14px; border-bottom: 1px solid var(--q-line-1); }
 .qbot-ovModal .qbot-modalList { border: 0; border-radius: 0; margin: 0; background: transparent; }
-.qbot-ovForm { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 2px 20px 16px; overflow-y: auto; overscroll-behavior: contain; }
-.qbot-ovGroup { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 16px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 12px; background: var(--dsw-alias-bg-module-platform, #f7f8fa); }
-.qbot-ovGroupHead { display: flex; align-items: center; gap: 8px; }
-/* 组名前的品牌色短条：比圆点更「栏目感」，也不抢占视线 */
-.qbot-ovGroupDot { flex: none; width: 14px; height: 3px; border-radius: 8px; background: var(--q-business); }
-.qbot-ovGroupHead h3 { margin: 0; color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; line-height: 1.4; font-weight: 700; letter-spacing: .02em; }
-.qbot-ovGrid { min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px 16px; align-items: start; }
-.qbot-ovField { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.qbot-ovField.is-wide { grid-column: 1 / -1; }
-.qbot-ovLabel { min-width: 0; color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; line-height: 1.5; font-weight: 600; }
-/* 控件通栏：不再受 .qbot-settingSelect 的 260px 上限，列多宽就多宽 */
-.qbot-ovField .qbot-settingSelect { width: 100%; max-width: none; height: 32px; }
-.qbot-ovField .qbot-input { height: 32px; }
-.qbot-ovHint { min-width: 0; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.qbot-ovForm .qbot-textarea { min-height: 52px; background: var(--dsw-alias-bg-layer-1, #fff); }
+.qbot-ovForm { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 16px 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
+.qbot-ovGroup { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 18px; border: 1px solid var(--q-line-1); border-radius: var(--q-r-md); background: var(--q-card); }
+.qbot-ovGroupHead { display: flex; align-items: center; gap: 10px; }
+/* 序号徽章：品牌色淡底 + 等宽数字，让分组顺序一眼可读 */
+.qbot-ovGroupIndex { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 6px; border-radius: var(--q-r-xs); color: var(--q-business); background: color-mix(in srgb, var(--q-business) 10%, transparent); font: 600 12px/1 var(--dsw-font-family, system-ui); font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+.qbot-ovGroupHead h3 { margin: 0; color: var(--q-fg-1); font-size: 13px; line-height: 1.4; font-weight: 700; letter-spacing: .02em; white-space: nowrap; }
+/* 标题右侧延伸线：把分组头拉通到卡片右缘，强化「栏目标题」感 */
+.qbot-ovGroupLine { flex: 1 1 auto; height: 1px; min-width: 12px; background: var(--q-line-1); }
+.qbot-ovGrid { min-width: 0; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px 18px; align-items: start; }
+.qbot-ovField { min-width: 0; grid-column: span var(--ov-span, 4); display: flex; flex-direction: column; gap: 6px; }
+.qbot-ovLabel { min-width: 0; color: var(--q-fg-1); font-size: 13px; line-height: 1.4; font-weight: 600; }
+/* 控件独立成行且通栏：下拉/输入框/文本域宽度始终等于所在栅格列宽 */
+.qbot-ovControl { min-width: 0; display: flex; }
+.qbot-ovControl > * { flex: 1 1 auto; min-width: 0; }
+.qbot-ovField .qbot-settingSelect { width: 100%; max-width: none; height: 34px; }
+.qbot-ovField .qbot-input { height: 34px; }
+.qbot-ovForm .qbot-ovHint { min-width: 0; margin: 0; color: var(--q-fg-3); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.qbot-ovForm .qbot-textarea { min-height: 56px; background: var(--q-bg-1); }
 /* 编辑已有群时 openid 只读：弱化文字但保持可选中复制 */
-.qbot-ovModal .qbot-input:read-only { color: var(--dsw-alias-label-secondary, #646a73); }
-.qbot-ovModal .qbot-modalFoot { border-top: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.qbot-ovModal .qbot-input:read-only { color: var(--q-fg-2); }
+.qbot-ovModal .qbot-modalFoot { border-top: 1px solid var(--q-line-1); }
+/* 窄屏：12 栅格塌成单列，避免字段被挤成细条 */
+@media (max-width: 640px) {
+  .qbot-ovField { grid-column: 1 / -1 !important; }
+}
 
 /* ── 详情页：工作区卡片 ───────────────────────────────────────────────── */
 .qbot-workspaceCard { min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 8px; background: var(--dsw-alias-bg-module-platform, #f7f8fa); }
@@ -1711,6 +1719,13 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-arFooter { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .qbot-arAddIcon { margin-right: 4px; font-size: 15px; line-height: 1; }
 .qbot-arFooter .qbot-btnPrimary { margin-left: auto; }
+/* 新增 / 编辑规则弹窗：内容自适应高度，字段纵向排列；弹窗内各部分统一 16px 内边距。 */
+.qbot-arDialog { width: min(440px, 100%); height: auto; max-height: min(80vh, 560px); }
+.qbot-arDialog.qbot-modal > .qbot-modalHead { padding: 16px; }
+.qbot-arDialog.qbot-modal > .qbot-modalList { margin: 0; padding: 16px; overflow-y: auto; }
+.qbot-arDialog.qbot-modal > .qbot-modalFoot { padding: 16px; justify-content: flex-end; }
+.qbot-arDialog.qbot-modal > .qbot-modalFoot .qbot-viewActions { margin-left: auto; }
+.qbot-arDialogForm { display: flex; flex-direction: column; gap: 12px; padding: 0; }
 
 /* ── 关键词回复：与处罚记录同款 3D 轮播卡片 ──
    复用 qbot-ptModStage / StageTrack / Card / Arrow 的定位与拖拽机制，
@@ -2092,7 +2107,6 @@ select.qbot-input {
 .qbot-surfaceCard,
 .qbot-workspaceCard,
 .qbot-ptBlock,
-.qbot-ovGroup,
 .qbot-schedSection,
 .qbot-gvForm,
 .qbot-ptModStep,

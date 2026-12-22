@@ -53,6 +53,9 @@ import { createScriptGenerator, type ScriptGenerator, type ScriptGenLlm } from "
 import { sanitizeOutgoingText } from "./messaging/sanitize.js";
 import { registerQqbotTools } from "./chat/tools.js";
 import { ChatMemoryStore } from "./infra/memory.js";
+import { createChatVisibility } from "./infra/chat-visibility.js";
+import { createReplySender } from "./messaging/reply.js";
+import { createDirectChat } from "./messaging/direct-chat.js";
 import { pruneArchive } from "./infra/archive.js";
 import { Outbox } from "./messaging/outbox.js";
 import { QuotaTracker } from "./infra/quota.js";
@@ -610,6 +613,31 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     },
   });
 
+  // dsh 聊天列表显隐控制（按机器人 hideInDshChat 开关生效）。
+  const chatVisibility = createChatVisibility(ctx, logger);
+  // 直连模式：复用回复泵的分片/引用/净化/出箱链路，但不建 dsh 会话。
+  const directReplySender = createReplySender({
+    quota,
+    outbox,
+    logger,
+    onScheduleSilent: (scheduleId, reason) => schedules.markSkipped(scheduleId, reason),
+    archiveReply: (bot, record, text) => {
+      void bot.archiver.append({
+        kind: "reply",
+        chat: record.chatKey,
+        content: text.slice(0, 2000),
+        note: "direct",
+      });
+    },
+  });
+  const directChat = createDirectChat({
+    getLlm: getHostLlm,
+    resolveModel: resolveModelSel,
+    memory,
+    logger,
+    sendReply: (bot, record, text) => directReplySender(bot, record, text),
+  });
+
   /**
    * 兜底反查：不依赖会话 id 的字面值，而是拿请求里的 agent 去**已知会话的 agent 实例**
    * 上对对象身份（`ctx.agents.get(会话id)` 返回的就是该会话的 Agent）。
@@ -799,6 +827,8 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     const rule = createQqRule({
       resolveBot: (appId?: string) => bots.get(appId) ?? bots.primary(),
       agents: (ctx as unknown as { agents: QqAgentRegistry }).agents,
+      chatVisibility,
+      directChat,
       schedules,
       memory,
       quota,
@@ -1044,6 +1074,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     quota,
     logger,
     onScheduleSilent: (scheduleId, reason) => schedules.markSkipped(scheduleId, reason),
+    chatVisibility,
   });
 
   // webhookRuntime 规则（QQ 事件 → 会话）已在 attachRuntime 中注册；

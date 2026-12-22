@@ -1,13 +1,12 @@
 /**
  * 关键词自动回复编辑器（按群）：群里有人说出设定关键词时，机器人按预设内容回复。
  *
- * 规则存在该群的覆盖配置 groupOverrides[群openid].autoReplies 里，只对该群生效；
- * 由群管理工具的「关键词回复」Tab 传入当前群的规则与保存回调，保存走 config.save 热生效。
+ * 规则存在独立 auto-replies.json（按群 openid 映射），只对该群生效；
+ * 由群管理工具的「关键词回复」Tab 传入当前群的规则与保存回调，保存走 autoReply.save 热生效。
  * 规则顺序即优先级（先配先赢）。
  *
- * 规则以「轮播卡片」展示，交互与处罚记录一致：居中的是 active 卡，两侧 3D 偏移，
- * 支持左右箭头 / 拖拽切换。点「编辑」在当前卡展开表单；「收起」只折叠、不落盘，
- * 保存统一走底部按钮。
+ * 规则以「轮播卡片」只读展示（居中是 active 卡，两侧 3D 偏移，支持箭头 / 拖拽切换）；
+ * 新增与编辑统一走弹窗，保存底部按钮统一落盘。
  */
 import * as React from "react";
 import { fmt, h, t } from "../i18n/index.js";
@@ -19,6 +18,8 @@ interface AutoReplyRule {
   match: "contains" | "exact";
 }
 
+type RuleDialog = { mode: "add" } | { mode: "edit"; index: number };
+
 export function AutoReplyManager(props: {
   rules: AutoReplyRule[];
   /** 当前群名称，仅用于说明规则作用范围。 */
@@ -29,45 +30,103 @@ export function AutoReplyManager(props: {
   const { rules, groupName, onSave, onNotify } = props;
   const [draft, setDraft] = React.useState<AutoReplyRule[]>(() => rules.map((r) => ({ ...r })));
   const [saving, setSaving] = React.useState(false);
-  /** 当前展开编辑的规则索引；-1 表示全部以只读卡片展示。 */
-  const [editingIndex, setEditingIndex] = React.useState(-1);
   /** 轮播：当前居中卡片索引 + 拖拽跟手位移。 */
   const [active, setActive] = React.useState(0);
   const [dragDx, setDragDx] = React.useState(0);
   const [dragging, setDragging] = React.useState(false);
   const dragRef = React.useRef<{ x: number; dx: number } | null>(null);
   const movedRef = React.useRef(false);
+  /** 新增 / 编辑弹窗状态与表单草稿。 */
+  const [dialog, setDialog] = React.useState<RuleDialog | null>(null);
+  const [dlgKeyword, setDlgKeyword] = React.useState("");
+  const [dlgMatch, setDlgMatch] = React.useState<"contains" | "exact">("contains");
+  const [dlgReply, setDlgReply] = React.useState("");
+  const [dlgError, setDlgError] = React.useState("");
 
-  // 外部规则变化（切群 / 保存后回读）同步到草稿并收起编辑，避免残留上一个群的内容。
+  // 外部规则变化（切群 / 保存后回读）同步到草稿并关闭弹窗，避免残留上一个群的内容。
   const rulesKey = JSON.stringify(rules);
   React.useEffect(() => {
     setDraft(rules.map((r) => ({ ...r })));
-    setEditingIndex(-1);
-    setActive(0);
+    setActive((cur) => (rules.length ? Math.min(cur, rules.length - 1) : 0));
+    setDialog(null);
+    setDlgError("");
   }, [rulesKey]);
 
   const dirty = JSON.stringify(draft) !== rulesKey;
 
-  const update = (index: number, patch: Partial<AutoReplyRule>) =>
-    setDraft((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
-  const add = () => {
-    const idx = draft.length;
-    setDraft((prev) => [...prev, { keyword: "", reply: "", match: "contains" }]);
-    setEditingIndex(idx);
-    setActive(idx);
+  /** 落盘保存：成功更新草稿并提示，失败提示错误；返回是否成功。 */
+  const persist = async (next: AutoReplyRule[]): Promise<{ ok: boolean; error?: string }> => {
+    setSaving(true);
+    try {
+      const res = await onSave(next);
+      if (!res.ok) {
+        const message = String(res.error ?? t("common.operationFailed"));
+        onNotify(message, "error");
+        return { ok: false, error: message };
+      }
+      setDraft(next);
+      onNotify(fmt("ar.saved", String(next.length)));
+      return { ok: true };
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const add = () => {
+    setDialog({ mode: "add" });
+    setDlgKeyword("");
+    setDlgMatch("contains");
+    setDlgReply("");
+    setDlgError("");
+  };
+
+  const startEdit = (i: number) => {
+    const rule = draft[i];
+    if (!rule) return;
+    setDialog({ mode: "edit", index: i });
+    setDlgKeyword(rule.keyword);
+    setDlgMatch(rule.match === "exact" ? "exact" : "contains");
+    setDlgReply(rule.reply);
+    setDlgError("");
+  };
+
+  const closeDialog = () => {
+    setDialog(null);
+    setDlgError("");
+  };
+
+  const submitDialog = async () => {
+    if (!dialog) return;
+    const keyword = dlgKeyword.trim();
+    const reply = dlgReply.trim();
+    if (!keyword || !reply) {
+      setDlgError(t("ar.incomplete"));
+      return;
+    }
+    const rule: AutoReplyRule = { keyword, reply, match: dlgMatch === "exact" ? "exact" : "contains" };
+    const next = dialog.mode === "add"
+      ? [...draft, rule]
+      : draft.map((r, i) => (i === dialog.index ? rule : r));
+    const idx = dialog.mode === "add" ? draft.length : dialog.index;
+    setActive(idx);
+    const r = await persist(next);
+    if (!r.ok) {
+      setDlgError(r.error ?? t("common.operationFailed"));
+      return;
+    }
+    closeDialog();
+  };
+
   const remove = async (index: number) => {
     const ok = await confirmDlg({ message: fmt("ar.removeConfirm", String(index + 1)), danger: true });
     if (!ok) return;
-    setDraft((prev) => prev.filter((_, i) => i !== index));
-    if (editingIndex === index) setEditingIndex(-1);
-    else if (editingIndex > index) setEditingIndex(editingIndex - 1);
-    // 轮播索引跟随删除位置收敛。
+    const next = draft.filter((_, i) => i !== index);
     setActive((cur) => {
       if (index < cur) return cur - 1;
-      if (index === cur) return Math.max(0, Math.min(draft.length - 2, cur));
+      if (index === cur) return Math.max(0, Math.min(next.length - 1, cur));
       return cur;
     });
+    await persist(next);
   };
 
   const save = async () => {
@@ -78,21 +137,7 @@ export function AutoReplyManager(props: {
       onNotify(t("ar.incomplete"), "error");
       return;
     }
-    setSaving(true);
-    try {
-      const res = await onSave(clean);
-      if (res.ok) {
-        onNotify(fmt("ar.saved", String(clean.length)));
-        setEditingIndex(-1);
-      } else onNotify(String(res.error ?? t("common.operationFailed")), "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const startEdit = (i: number) => {
-    setEditingIndex(i);
-    setActive(i);
+    await persist(clean);
   };
 
   /** 轮播步进：>2 张环形循环（首尾相接），≤2 张线性夹紧。 */
@@ -104,10 +149,9 @@ export function AutoReplyManager(props: {
 
   const validCount = draft.filter((r) => r.keyword.trim() && r.reply.trim()).length;
 
-  /** 单张规则卡：与处罚记录同款 3D 轮播定位，居中卡可编辑。 */
+  /** 单张规则卡：与处罚记录同款 3D 轮播定位，只读展示，编辑走弹窗。 */
   const ruleCard = (r: AutoReplyRule, i: number) => {
     const n = draft.length;
-    const editing = editingIndex === i;
     // 环形偏移：last 的左边是 first，first 的右边是 last（≤2 张时不做环）。
     const rawOff = i - active;
     const off = n > 2
@@ -118,7 +162,7 @@ export function AutoReplyManager(props: {
     const stop = (e: any) => e.stopPropagation();
     return h("article", {
       key: i,
-      className: `qbot-ptModCard qbot-arStageCard${isActive ? " is-active" : ""}${editing ? " is-editing" : ""}`,
+      className: `qbot-ptModCard qbot-arStageCard${isActive ? " is-active" : ""}`,
       role: "button",
       tabIndex: isActive ? 0 : -1,
       "aria-current": isActive ? "true" : undefined,
@@ -129,7 +173,7 @@ export function AutoReplyManager(props: {
         pointerEvents: abs > 3 ? "none" : "auto",
         visibility: abs > 4 ? "hidden" : "visible",
       },
-      onClick: () => { if (!isActive && !movedRef.current) { setActive(i); setEditingIndex(-1); } },
+      onClick: () => { if (!isActive && !movedRef.current) setActive(i); },
       onKeyDown: (e: any) => {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActive(i); }
       },
@@ -141,54 +185,72 @@ export function AutoReplyManager(props: {
           r.match === "exact" ? t("ar.matchExact") : t("ar.matchContains")),
         h("div", { className: "qbot-arOps" },
           h("button", {
-            className: "qbot-arTextBtn", type: "button", title: editing ? t("ar.doneBtn") : t("ar.editBtn"),
-            onClick: (e: any) => { stop(e); if (editing) setEditingIndex(-1); else startEdit(i); },
-          }, editing ? t("ar.doneBtn") : t("ar.editBtn")),
+            className: "qbot-arTextBtn", type: "button", title: t("ar.editBtn"),
+            onClick: (e: any) => { stop(e); startEdit(i); },
+          }, t("ar.editBtn")),
           h("button", {
             className: "qbot-arIconBtn qbot-arDel", type: "button", title: t("ar.removeBtn"),
             onClick: (e: any) => { stop(e); void remove(i); },
           }, "×"))),
-      editing
-        ? h("div", { className: "qbot-arFlow" },
-            h("div", { className: "qbot-arStep" },
-              h("span", { className: "qbot-arStepTag" }, t("ar.ifTag")),
-              h("div", { className: "qbot-arStepFields" },
-                h("label", { className: "qbot-arField" },
-                  h("span", null, t("ar.keyword")),
-                  h("input", {
-                    className: "qbot-settingInput", value: r.keyword,
-                    placeholder: t("ar.keywordPlaceholder"),
-                    onClick: stop,
-                    onChange: (e: any) => update(i, { keyword: String(e?.target?.value ?? "") }),
-                  })),
-                h("label", { className: "qbot-arField qbot-arFieldMatch" },
-                  h("span", null, t("ar.match")),
-                  h("select", {
-                    className: "qbot-settingSelect", value: r.match,
-                    onClick: stop,
-                    onChange: (e: any) => update(i, { match: e.target.value === "exact" ? "exact" : "contains" }),
-                  },
-                    h("option", { value: "contains" }, t("ar.matchContains")),
-                    h("option", { value: "exact" }, t("ar.matchExact")))))),
-            h("span", { className: "qbot-arArrow", "aria-hidden": "true" }, "→"),
-            h("div", { className: "qbot-arStep qbot-arStepThen" },
-              h("span", { className: "qbot-arStepTag" }, t("ar.thenTag")),
+      h("div", { className: "qbot-arViewLines" },
+        h("div", { className: "qbot-ptModRecReason" },
+          h("span", { className: "qbot-ptModRecReasonTag" }, t("ar.ifTag")),
+          h("span", null, r.keyword.trim() || "—")),
+        h("div", { className: "qbot-ptModRecReason" },
+          h("span", { className: "qbot-ptModRecReasonTag" }, t("ar.thenTag")),
+          h("span", null, r.reply.trim() || "—"))));
+  };
+
+  /** 新增 / 编辑弹窗。 */
+  const dialogView = dialog
+    ? h("div", { className: "qbot-modalOverlay", role: "presentation" },
+        h("div", {
+          className: "qbot-modal qbot-arDialog", role: "dialog", "aria-modal": "true",
+          "aria-label": dialog.mode === "add" ? t("ar.add") : t("ar.editBtn"),
+        },
+          h("div", { className: "qbot-modalHead" },
+            h("div", null,
+              h("strong", null, dialog.mode === "add" ? t("ar.add") : fmt("ar.ruleTitle", String(dialog.index + 1))),
+              h("p", null, t("ar.hint"))),
+            h("button", {
+              className: "qbot-modalClose", type: "button", "aria-label": t("common.close"),
+              onClick: closeDialog,
+            }, "×")),
+          h("div", { className: "qbot-modalList" },
+            h("div", { className: "qbot-arDialogForm" },
+              h("label", { className: "qbot-arField" },
+                h("span", null, t("ar.keyword")),
+                h("input", {
+                  className: "qbot-settingInput", value: dlgKeyword,
+                  placeholder: t("ar.keywordPlaceholder"),
+                  onChange: (e: any) => { setDlgError(""); setDlgKeyword(String(e?.target?.value ?? "")); },
+                })),
+              h("label", { className: "qbot-arField" },
+                h("span", null, t("ar.match")),
+                h("select", {
+                  className: "qbot-settingSelect", value: dlgMatch,
+                  onChange: (e: any) => setDlgMatch(e.target.value === "exact" ? "exact" : "contains"),
+                },
+                  h("option", { value: "contains" }, t("ar.matchContains")),
+                  h("option", { value: "exact" }, t("ar.matchExact")))),
               h("label", { className: "qbot-arField" },
                 h("span", null, t("ar.reply")),
                 h("textarea", {
-                  className: "qbot-textarea", rows: 2, value: r.reply,
+                  className: "qbot-textarea", rows: 3, value: dlgReply,
                   placeholder: t("ar.replyPlaceholder"),
-                  onClick: stop,
-                  onChange: (e: any) => update(i, { reply: String(e?.target?.value ?? "") }),
-                }))))
-        : h("div", { className: "qbot-arViewLines" },
-            h("div", { className: "qbot-ptModRecReason" },
-              h("span", { className: "qbot-ptModRecReasonTag" }, t("ar.ifTag")),
-              h("span", null, r.keyword.trim() || "—")),
-            h("div", { className: "qbot-ptModRecReason" },
-              h("span", { className: "qbot-ptModRecReasonTag" }, t("ar.thenTag")),
-              h("span", null, r.reply.trim() || "—"))));
-  };
+                  onChange: (e: any) => { setDlgError(""); setDlgReply(String(e?.target?.value ?? "")); },
+                })))),
+          h("div", { className: "qbot-modalFoot" },
+            dlgError
+              ? h("p", { className: "qbot-footError", role: "alert" }, dlgError)
+              : h("span", { className: "qbot-hint" }, groupName ? fmt("ar.scopeHint", groupName) : t("ar.hint")),
+            h("div", { className: "qbot-viewActions" },
+              h("button", { className: "qbot-btn", type: "button", onClick: closeDialog }, t("common.cancel")),
+              h("button", {
+                className: "qbot-btn qbot-btnPrimary", type: "button", disabled: saving,
+                onClick: () => void submitDialog(),
+              }, saving ? t("common.saving") : t("common.save"))))))
+    : null;
 
   return h("div", { className: "qbot-arPane" },
     h("div", { className: `qbot-arHero${validCount ? " is-on" : ""}` },
@@ -267,5 +329,6 @@ export function AutoReplyManager(props: {
       h("button", {
         className: "qbot-btn qbot-btnPrimary", type: "button",
         onClick: () => void save(), disabled: saving || !dirty,
-      }, saving ? t("common.saving") : t("common.save"))));
+      }, saving ? t("common.saving") : t("common.save"))),
+    dialogView);
 }

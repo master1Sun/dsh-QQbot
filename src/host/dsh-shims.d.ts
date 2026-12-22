@@ -47,6 +47,8 @@ declare module "@deepseek-ai/dsh-llm" {
   }
   /** 构造一条 user 消息。 */
   export function createUserMessage(input: any): any;
+  /** 构造一条 assistant 消息。 */
+  export function createAssistantMessage(input: any): any;
   /** 提取一条消息的上下文摘要（webhook 消息来源使用）。 */
   export function boundContextSummary(input: any): string;
   /** 把任意错误格式化成单行诊断文本。 */

@@ -35,6 +35,7 @@ import {
   type GlobalConfig,
   type StoredBot,
 } from "../infra/store-file.js";
+import { loadAutoReplies, saveGroupAutoReplies } from "../infra/auto-replies.js";
 import type { QqbotConfig } from "../../shared/config.js";
 import { resolveConfig, stringifyModelSelection } from "../../shared/config.js";
 import type { ReplyTarget } from "../../shared/types.js";
@@ -161,6 +162,16 @@ export function createAdminService(ctx: AdminServiceContext) {
     // adminToken 是全局项，单独落到 global.json，不进入单机器人配置。
     const { appId: _omit, adminToken, ...rest } = payload;
     void _omit;
+    // 清理旧版本全局层的群级字段残留（chatMode / directHistoryMax 现在只在 groupOverrides 生效）；
+    // 关键词规则已迁到独立的 auto-replies.json，从配置里清掉旧字段。
+    delete rest.chatMode;
+    delete rest.directHistoryMax;
+    delete rest.autoReplies;
+    if (rest.groupOverrides && typeof rest.groupOverrides === "object" && !Array.isArray(rest.groupOverrides)) {
+      for (const ov of Object.values(rest.groupOverrides as Record<string, unknown>)) {
+        if (ov && typeof ov === "object" && !Array.isArray(ov)) delete (ov as Record<string, unknown>).autoReplies;
+      }
+    }
     if (typeof adminToken === "string") {
       gconf.adminToken = adminToken.trim();
       await saveGlobalConfig(gconf);
@@ -178,6 +189,18 @@ export function createAdminService(ctx: AdminServiceContext) {
     // 回读落盘后的配置（以 bots.json 为准），供客户端做端到端校验
     // （如确认 groupOverrides 中该群键确实写入）。
     return { ok: true, data: { saved: true, appId, groupOverrides: savedBot.config.groupOverrides ?? {} } };
+  };
+
+  /** 关键词回复：读取全部群的规则映射。 */
+  const autoReplyList = async () => ({ ok: true, data: { map: await loadAutoReplies() } });
+
+  /** 关键词回复：按群 openid 写入规则（空规则即删除该群）。 */
+  const autoReplySave = async (payload: { groupOpenid?: unknown; rules?: unknown }) => {
+    const groupOpenid = typeof payload.groupOpenid === "string" ? payload.groupOpenid.trim() : "";
+    if (!groupOpenid) return { ok: false, error: "缺少群 openid" };
+    const saved = await saveGroupAutoReplies(groupOpenid, payload.rules);
+    logger.info(`[dsh-qqbot] 群 ${groupOpenid.slice(0, 10)}… 关键词回复已保存（${saved.rules.length} 条）`);
+    return { ok: true, data: { groupOpenid, rules: saved.rules, map: saved.map } };
   };
 
   const credentialsSave = async (payload: { appId?: unknown; appSecret?: unknown }) => {
@@ -903,6 +926,8 @@ export function createAdminService(ctx: AdminServiceContext) {
     "guild.reply.config.save": (p) => guildReplySave(p),
     "guild.reply.logs": (p) => guildReplyLogs(p),
     "config.get": (p) => configGet(typeof p.appId === "string" ? p.appId : undefined),
+    "autoReply.list": () => autoReplyList(),
+    "autoReply.save": (p) => autoReplySave(p),
     "bots.reconnect": async (p) => {
       const targetId = typeof p.appId === "string" ? p.appId : undefined;
       const reconnected = await bots.reconnect(targetId);

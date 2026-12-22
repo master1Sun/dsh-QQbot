@@ -49,6 +49,8 @@ export function resolveAutoReplies(raw: unknown): AutoReplyRule[] {
  * 所有字段可选：缺省 = 跟随机器人级配置。
  */
 export interface GroupOverrideConfig {
+  chatMode?: "agent" | "direct";
+  directHistoryMax?: number;
   groupFullReply?: boolean;
   valueThreshold?: number;
   groupCooldownMs?: number;
@@ -59,14 +61,13 @@ export interface GroupOverrideConfig {
   markdownReply?: boolean;
   memoryEnabled?: boolean;
   bannedWords?: string[];
-  autoReplies?: AutoReplyRule[];
 }
 
 /** 群覆盖里允许出现的字段（写入/合并时的白名单，防止夹带系统级字段）。 */
 export const GROUP_OVERRIDE_FIELDS = [
-  "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
+  "chatMode", "directHistoryMax", "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
   "atContextMessages", "replyChunkChars", "maxRepliesPerMessage",
-  "markdownReply", "memoryEnabled", "bannedWords", "autoReplies",
+  "markdownReply", "memoryEnabled", "bannedWords",
 ] as const satisfies ReadonlyArray<keyof GroupOverrideConfig>;
 
 export interface QqbotConfig {
@@ -78,6 +79,12 @@ export interface QqbotConfig {
   source: string;
   adminToken: string;
   workspacePath: string;
+  /** 回复生成方式：agent=走 dsh 会话；direct=直连模型、不建会话。 */
+  chatMode: "agent" | "direct";
+  /** 直连模式每聊天保留的历史轮数。 */
+  directHistoryMax: number;
+  /** QQ 会话回合结束后归档，不在 dsh 聊天列表里显示。 */
+  hideInDshChat: boolean;
   agentPreset: string;
   permissionPreset: string;
   model: QqbotModelSelection | null;
@@ -183,8 +190,6 @@ export interface QqbotConfig {
   reactionRecall: boolean;
   /** 群消息命中这些词时撤回并跳过回复（敏感词过滤）。 */
   bannedWords: string[];
-  /** 关键词自动回复规则（命中即由程序直接发预设文本，不调用 AI）。 */
-  autoReplies: AutoReplyRule[];
   /** 每聊天的长期记忆（跨 /new 保留上下文）。 */
   memoryEnabled: boolean;
   /**
@@ -297,6 +302,12 @@ export function resolveGroupOverrides(raw: unknown): Record<string, GroupOverrid
       const v = src[field];
       if (v === undefined || v === null) continue;
       switch (field) {
+        case "chatMode":
+          if (v === "agent" || v === "direct") ov.chatMode = v;
+          break;
+        case "directHistoryMax":
+          ov.directHistoryMax = clampInt(v, 0, 100, 20);
+          break;
         case "groupFullReply":
         case "markdownReply":
         case "memoryEnabled":
@@ -306,7 +317,7 @@ export function resolveGroupOverrides(raw: unknown): Record<string, GroupOverrid
           ov.valueThreshold = clampInt(v, 0, 10, 5);
           break;
         case "atContextMessages":
-          ov.atContextMessages = clampInt(v, 0, 50, 10);
+          ov.atContextMessages = clampInt(v, 0, 50, 2);
           break;
         case "replyChunkChars":
           ov.replyChunkChars = clampInt(v, 200, 4000, 1000);
@@ -323,9 +334,6 @@ export function resolveGroupOverrides(raw: unknown): Record<string, GroupOverrid
             ov.bannedWords = v.filter((w): w is string => typeof w === "string" && w.trim().length > 0)
               .map((w) => w.trim());
           }
-          break;
-        case "autoReplies":
-          ov.autoReplies = resolveAutoReplies(v);
           break;
       }
     }
@@ -379,6 +387,10 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     source: str(pick("source") as string) || "primary-qq",
     adminToken: str(pick("adminToken") as string),
     workspacePath: str(pick("workspacePath") as string) || process.cwd(),
+    // chatMode / directHistoryMax 仅按群配置可设，全局层固定默认，忽略旧文件残留。
+    chatMode: "agent",
+    directHistoryMax: 20,
+    hideInDshChat: boolOr(pick("hideInDshChat"), false),
     agentPreset: str(pick("agentPreset") as string),
     permissionPreset: str(pick("permissionPreset") as string),
     model: parseModelSelection(str(pick("model") as string)),
@@ -386,7 +398,7 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     allowGroups: listOr(pick("allowGroups"), ["*"]),
     allowUsers: listOr(pick("allowUsers"), ["*"]),
     respondToBots: boolOr(pick("respondToBots"), false),
-    atContextMessages: clampInt(pick("atContextMessages"), 0, 50, 10),
+    atContextMessages: clampInt(pick("atContextMessages"), 0, 50, 2),
     groupBufferMax: clampInt(pick("groupBufferMax"), 0, 200, 50),
     replyChunkChars: clampInt(pick("replyChunkChars"), 200, 4000, 1000),
     maxRepliesPerMessage: clampInt(pick("maxRepliesPerMessage"), 1, MAX_REPLIES_CAP, MAX_REPLIES_DEFAULT),
@@ -430,7 +442,6 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     bannedWords: Array.isArray(pick("bannedWords"))
       ? (pick("bannedWords") as unknown[]).filter((w): w is string => typeof w === "string" && w.length > 0)
       : [],
-    autoReplies: resolveAutoReplies(pick("autoReplies")),
     memoryEnabled: boolOr(pick("memoryEnabled"), true),
     // 0 = 不限；默认 15（定时消息按群/单聊计数）
     scheduleMaxPerChat: clampInt(pick("scheduleMaxPerChat"), 0, 500, 15),

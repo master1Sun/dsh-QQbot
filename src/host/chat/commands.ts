@@ -22,6 +22,8 @@ import { helpText, tr, type ReplyLocale } from "../../shared/reply-i18n.js";
 import { trScheduleError } from "../../shared/schedule-error-i18n.js";
 import { type ScheduleEntry, type ScheduleStore } from "../schedule/schedule.js";
 import type { ChatMemoryStore, MemoryEntry } from "../infra/memory.js";
+import type { ChatVisibility } from "../infra/chat-visibility.js";
+import type { createDirectChat } from "../messaging/direct-chat.js";
 import type { QuotaTracker } from "../infra/quota.js";
 import { clearRecordQueue, lastSent, rememberSent } from "../messaging/state.js";
 import { clearDefault, isPermissionAdmin, readDefault, writeDefault } from "../infra/permissions.js";
@@ -32,6 +34,10 @@ export interface CommandContext {
   state: BotState;
   client: QqApiClient;
   agents: { get(id: string): Agent | undefined };
+  /** dsh 聊天列表显隐控制（hideInDshChat 开启时生效）。 */
+  chatVisibility?: ChatVisibility;
+  /** 直连模式上下文控制。 */
+  directChat?: ReturnType<typeof createDirectChat>;
   schedules: ScheduleStore;
   /** 每聊天长期记忆（/记忆 /清空记忆）。 */
   memory?: ChatMemoryStore;
@@ -210,6 +216,12 @@ export async function runCommand(
         ctx.state.recordBySession.delete(boundId);
         clearRecordQueue(ctx.state, boundId);
         ctx.state.chatSession.delete(chatKey);
+        if (config.hideInDshChat) ctx.chatVisibility?.hide(boundId);
+      }
+      if (config.chatMode === "direct") {
+        ctx.directChat?.clear(chatKey);
+        await reply(T("session.directCleared"));
+      } else if (boundId) {
         await reply(T("session.unbound", boundId.slice(0, 8)));
       } else {
         await reply(T("session.none"));

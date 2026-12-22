@@ -17,7 +17,7 @@
  *
  * 每条记忆上限 200 字，每个聊天最多 50 条（超出淘汰最旧）。
  */
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pluginDataDir, writeStoreJson } from "./store-file.js";
 
@@ -87,7 +87,7 @@ export function sanitizeMemoryText(raw: string, maxChars = MEMORY_MAX_CHARS): st
 
 export class ChatMemoryStore {
   readonly #logger: Pick<Console, "warn" | "error">;
-  readonly #cache = new Map<string, MemoryEntry[]>();
+  readonly #cache = new Map<string, { entries: MemoryEntry[]; mtimeMs: number }>();
   readonly #cacheLimit: number;
 
   constructor(logger: Pick<Console, "warn" | "error">, cacheLimit = MEMORY_CACHE_LIMIT) {
@@ -96,9 +96,9 @@ export class ChatMemoryStore {
   }
 
   /** 按 LRU 规则写入缓存：命中移到末尾，超出上限淘汰最久未访问的条目。 */
-  #cachePut(chatKey: string, entries: MemoryEntry[]): void {
+  #cachePut(chatKey: string, entries: MemoryEntry[], mtimeMs: number): void {
     if (this.#cache.has(chatKey)) this.#cache.delete(chatKey);
-    this.#cache.set(chatKey, entries);
+    this.#cache.set(chatKey, { entries, mtimeMs });
     while (this.#cache.size > this.#cacheLimit) {
       const oldest = this.#cache.keys().next().value;
       if (oldest === undefined) break;
@@ -106,17 +106,27 @@ export class ChatMemoryStore {
     }
   }
 
-  /** 读取某聊天的记忆（带进程内 LRU 缓存）。 */
+  /** 记忆文件 mtime（毫秒）；文件不存在返回 null。 */
+  async #mtimeOf(chatKey: string): Promise<number | null> {
+    try {
+      return (await stat(memoryPath(chatKey))).mtimeMs;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 读取某聊天的记忆（带进程内 LRU 缓存，文件被外部修改时自动重读）。 */
   async load(chatKey: string): Promise<MemoryEntry[]> {
+    const stamp = (await this.#mtimeOf(chatKey)) ?? -1;
     const cached = this.#cache.get(chatKey);
-    if (cached) {
+    if (cached && cached.mtimeMs === stamp) {
       // 命中即刷新为最近使用，避免热聊天被误淘汰。
       this.#cache.delete(chatKey);
       this.#cache.set(chatKey, cached);
-      return cached;
+      return cached.entries;
     }
     const entries = (await this.#loadMarkdown(chatKey)) ?? [];
-    this.#cachePut(chatKey, entries);
+    this.#cachePut(chatKey, entries, stamp);
     return entries;
   }
 
@@ -276,7 +286,7 @@ export class ChatMemoryStore {
       const lines = [`<!-- chatKey: ${chatKey} -->`, "# QQ 聊天长期记忆", ""];
       for (const e of entries) lines.push(`- ${e.text}`);
       await writeFile(memoryPath(chatKey), `${lines.join("\n")}\n`, "utf8");
-      this.#cachePut(chatKey, entries);
+      this.#cachePut(chatKey, entries, (await this.#mtimeOf(chatKey)) ?? 0);
     } catch (error) {
       this.#logger.warn("[dsh-qqbot] 写入记忆失败:", error);
     }

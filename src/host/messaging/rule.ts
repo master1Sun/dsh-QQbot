@@ -23,6 +23,8 @@ import { sttReady, transcribeVoiceAttachment } from "./voice.js";
 import { fetchFileTextPreview, isIngestibleTextFile } from "./files.js";
 import type { ScheduleStore } from "../schedule/schedule.js";
 import type { ChatMemoryStore } from "../infra/memory.js";
+import type { ChatVisibility } from "../infra/chat-visibility.js";
+import type { createDirectChat } from "./direct-chat.js";
 import type { QqbotConfig } from "../../shared/config.js";
 import { configForGroup } from "../../shared/config.js";
 import { shanghaiDay, shanghaiHourKey } from "../../shared/time.js";
@@ -37,6 +39,7 @@ import {
 } from "./state.js";
 import { buildGroupFullPrompt, evaluateGroupMessage } from "../infra/value-filter.js";
 import { matchAutoReply } from "./auto-reply.js";
+import { rulesForGroup } from "../infra/auto-replies.js";
 import {
   atBot,
   parseMessagePayload,
@@ -52,6 +55,10 @@ export interface QqRuleContext {
   resolveBot: (appId?: string) => BotRuntime | undefined;
   /** 运行时 Agent 注册表（会话复用与 /stop /steer）。 */
   agents: { get(id: string): LiveAgent | undefined };
+  /** dsh 聊天列表显隐控制（hideInDshChat 开启时生效）。 */
+  chatVisibility?: ChatVisibility;
+  /** 直连模式处理器（chatMode=direct 时接管回复，不建 dsh 会话）。 */
+  directChat?: ReturnType<typeof createDirectChat>;
   schedules: ScheduleStore;
   /** 每聊天长期记忆（memoryEnabled 开启时注入 prompt）。 */
   memory?: ChatMemoryStore;
@@ -323,15 +330,14 @@ async function enforceBannedWords(
  */
 async function tryAutoReply(
   bot: BotRuntime,
-  config: QqbotConfig,
   target: { scope: "group" | "c2c"; openid: string },
   content: string,
   msgId: string,
   chat: string,
   logger: Pick<Console, "info" | "warn" | "error">,
 ): Promise<boolean> {
-  const rules = config.autoReplies;
-  if (!rules?.length || !msgId) return false;
+  const rules = await rulesForGroup(target.openid);
+  if (!rules.length || !msgId) return false;
   const plain = content.replace(/^(?:\s*<@!?[A-Za-z0-9_-]{8,}>)+/, "").trim();
   const rule = matchAutoReply(rules, plain);
   if (!rule) return false;
@@ -392,6 +398,8 @@ function senderDisplayName(payload: QqMessagePayload): string {
 export function createQqRule({
   resolveBot,
   agents,
+  chatVisibility,
+  directChat,
   schedules,
   memory,
   quota,
@@ -536,6 +544,8 @@ export function createQqRule({
         state: bot.state,
         client: bot.client,
         agents,
+        chatVisibility,
+        directChat,
         schedules,
         memory,
         quota,
@@ -584,7 +594,7 @@ export function createQqRule({
         );
         if (command.handled) return null;
         // 关键词自动回复：命令之后、价值过滤之前；命中即程序直接发预设文本，不进 AI。
-        if (await tryAutoReply(bot, config, target, content, payload.id ?? "", `group:${target.openid}`, logger)) return null;
+        if (await tryAutoReply(bot, target, content, payload.id ?? "", `group:${target.openid}`, logger)) return null;
         // @ 机器人 → 跳过价值过滤，直接回复（并允许使用工具）。
         // 判定次序：① mentions 带 bot/is_you 标记（最可靠，平台原生字段）；② 已学习
         // 本 bot 在该群的自身 openid（AT 事件 content 首个 <@id>，见 learnSelfOpenid）
@@ -637,6 +647,8 @@ export function createQqRule({
           recentGroupMessages(state, group, config.atContextMessages, contextBudget(config.atContextMessages)),
         ),
           config,
+          chatVisibility,
+          directChat,
         });
       }
 
@@ -703,7 +715,7 @@ export function createQqRule({
         const command = await runCommand(content, { scope: target.scope, openid: target.openid, sender, msgId }, commandCtx);
         if (command.handled) return null;
         // 关键词自动回复：命令之后、AI 会话之前；命中即程序直接发预设文本。
-        if (await tryAutoReply(bot, config, target, content, msgId, `${target.scope}:${target.openid}`, logger)) return null;
+        if (await tryAutoReply(bot, target, content, msgId, `${target.scope}:${target.openid}`, logger)) return null;
       }
 
       const chatKey = `${target.scope}:${target.openid}`;
@@ -725,6 +737,8 @@ export function createQqRule({
         memoryBlock,
         promptBuilder: () => buildAtPrompt(bot, content, group, scheduled),
         config,
+        chatVisibility,
+        directChat,
       });
     },
   };
@@ -749,6 +763,8 @@ interface EnterConversationArgs {
   promptBuilder: () => string;
   /** 生效配置（已按群覆盖合并）：工作区 / Preset / 模型从这里取。 */
   config: QqbotConfig;
+  chatVisibility?: ChatVisibility;
+  directChat?: ReturnType<typeof createDirectChat>;
 }
 
 /** MessageId 为带标签类型，构造时统一转换。 */
@@ -761,13 +777,14 @@ async function enterConversation(args: EnterConversationArgs): Promise<WebhookSe
   const {
     bot, agents, logger, payload, target, msgId, deliveryId,
     quoteContext, attachmentContext, memoryBlock, quoteMention, promptBuilder,
+    chatVisibility, directChat,
   } = args;
   const config = args.config;
   const state = bot.state;
   // Preset 守卫：宿主 Preset 解析失败时禁止创建会话——否则 dsh-webhook 内部抛错只进宿主
   // 日志，这里表现为「收到消息但永不回复」且计数器无异常。
   const presets = bot.presets;
-  if (!presets.agentPreset || !presets.permissionPreset) {
+  if (config.chatMode !== "direct" && (!presets.agentPreset || !presets.permissionPreset)) {
     state.counters.errors += 1;
     logger.error("[dsh-qqbot] 会话 Preset 未解析成功，无法创建会话（检查启动日志中 Preset 解析错误）");
     return null;
@@ -831,11 +848,29 @@ async function enterConversation(args: EnterConversationArgs): Promise<WebhookSe
   if (memoryBlock) prompt = `${memoryBlock}\n\n${prompt}`;
   if (permissionText) prompt = `${permissionText}\n\n${prompt}`;
 
+  // 直连模式：不建 dsh 会话，后台串行调用宿主 LLM 后直接发 QQ。
+  if (config.chatMode === "direct") {
+    if (directChat) {
+      directChat.handle(bot, {
+        config,
+        record,
+        prompt,
+        userText: rawBody,
+        memoryBlock,
+        permissionText,
+      });
+    } else {
+      logger.error("[dsh-qqbot] 直连模式处理器未就绪，本次消息未回复");
+    }
+    return null;
+  }
+
   // 1) 会话复用：同聊天键已绑定且 Agent 存活 → 直接 followup。
   const boundId = state.chatSession.get(chatKey);
   const agent = liveAgent(agents, boundId);
   if (agent) {
     state.recordBySession.set(boundId!, record);
+    if (config.hideInDshChat && chatVisibility) await chatVisibility.reveal(boundId!);
     try {
       agent.followup({
         id: newMessageId(),

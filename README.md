@@ -23,6 +23,7 @@
 **会话与记忆**
 - 一个群 / 一个私聊 = 一段连续对话，`/new` 翻篇。
 - 每个聊天独立的长期记忆，跨会话、跨重启保留。
+- 不想出现在 dsh 聊天列表：`hideInDshChat` 回合结束自动归档；要彻底不建会话：在「按群配置」里给指定群设 `chatMode: "direct"` 后台直连模型。
 
 **定时消息**
 - 一句话建任务：每天 / 每周 / 间隔 / cron / 一次性。
@@ -64,9 +65,11 @@ dsh plugin --profile web add <本目录或 git 地址>
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
+| `hideInDshChat` | `false` | 打开后 QQ 会话回合结束自动归档，不在 dsh 聊天列表里显示（下条消息前自动恢复） |
 | `markdownReply` | `true` | 回复用 QQ Markdown 排版 |
 | `streamReply` | `true` | 私聊流式回复（打字机效果） |
-| `groupFullReply` / `valueThreshold` | `true` / `5` | 群未 @ 消息是否参与回复 / 多有意思才插话 |
+| `groupFullReply` / `valueThreshold` | `true` / `5` | 群未 @ 消息是否参与回复 / 「AI 判断群消息」开关（0=全回，>0=按价值插话并启用冷却） |
+| `atContextMessages` | `2` | 「AT 上下文」开关（0=关，>0=附带最近 2 条群消息） |
 | `maxRepliesPerMessage` | `5` | 单条消息最多回几条 |
 | `replyChunkChars` | `1000` | 单条回复最长字数 |
 | `quotaPerDay` | `50` | 主动消息每日配额（0=不限） |
@@ -82,6 +85,7 @@ dsh plugin --profile web add <本目录或 git 地址>
 - 定时消息调度精度 30 秒，dsh 需要保持运行。
 - 群聊历史上下文只回放文字，不含历史图片 / 文件。
 - 语音消息只记录类型与文件名，不保存音频。
+- 直连后台只在「按群配置」里设置：`chatMode: "direct"` 直连模型、不建 dsh 会话，`directHistoryMax`（默认 20，0=不带历史）控制每聊天保留的历史轮数；该群不使用 dsh 工具 / 技能、审批按钮、提问转 QQ，`/new` 清空直连上下文。
 
 ## License
 

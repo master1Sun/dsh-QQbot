@@ -148,7 +148,7 @@ export interface PlatformFocus {
 
 type ModTab = NonNullable<PlatformFocus["modTab"]>;
 
-export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedded, group: groupProp, onGroupChange, groupOverrides, onSaveAutoReplies }: {
+export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedded, group: groupProp, onGroupChange, groupOverrides, autoReplies, onSaveAutoReplies }: {
   rpcCall: RpcCall;
   appId: string;
   groups: string[];
@@ -161,9 +161,11 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   /** 控制台持有的选中群：切换菜单后仍保留，避免每次重新选群。 */
   group?: string;
   onGroupChange?: (g: string) => void;
-  /** 按群覆盖配置：关键词回复 Tab 读取 groupOverrides[群].autoReplies。 */
+  /** 按群覆盖配置：群候选来源之一。 */
   groupOverrides?: Record<string, Record<string, unknown>>;
-  /** 保存某群的关键词规则（写回 groupOverrides[群].autoReplies）。 */
+  /** 关键词自动回复规则映射（群 openid → 规则列表）。 */
+  autoReplies?: Record<string, Array<{ keyword: string; reply: string; match: "contains" | "exact" }>>;
+  /** 保存某群的关键词规则。 */
   onSaveAutoReplies?: (openid: string, rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => Promise<{ ok: boolean; error?: string }>;
 }) {
   useLocale(); // 跟随宿主语言
@@ -196,11 +198,12 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   const [groupOptions, setGroupOptions] = React.useState<GroupOption[]>([]);
   const groupsKey = groups.join("\u0000");
   const overrideIdsKey = Object.keys(groupOverrides ?? {}).join("\u0000");
+  const autoReplyIdsKey = Object.keys(autoReplies ?? {}).join("\u0000");
   React.useEffect(() => {
     let alive = true;
     // allowGroups 缺省是 ["*"]（表示不限群），不是真实群号，别塞进选择器。
     // 已配置覆盖（含关键词规则）的群也要可选，否则按群配过却找不到入口。
-    const ids = [...new Set([...groups, ...Object.keys(groupOverrides ?? {})])];
+    const ids = [...new Set([...groups, ...Object.keys(groupOverrides ?? {}), ...Object.keys(autoReplies ?? {})])];
     const opts: GroupOption[] = ids
       .filter((g) => g && g.trim() !== "*")
       .map((g) => ({ value: g, label: g, source: "config" as const }));
@@ -228,7 +231,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
       }).catch(() => undefined);
     }
     return () => { alive = false; };
-  }, [rpcCall, appId, groupsKey, overrideIdsKey]);
+  }, [rpcCall, appId, groupsKey, overrideIdsKey, autoReplyIdsKey]);
 
   // 与归档弹窗共用群资料缓存：下拉里显示真实群名 + 人数徽标，失败时回退原标签。
   const groupInfoMap = useGroupInfos(rpcCall, appId, groupOptions.map((o) => o.value));
@@ -1336,9 +1339,9 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
           h("strong", null, t("pt.mutedEmpty")),
           h("span", null, t("pt.mutedEmptyDesc"))));
 
-  /** 关键词回复子 Tab：规则只存当前群的 groupOverrides[群].autoReplies，与其它群互不影响。 */
+  /** 关键词回复子 Tab：规则存在独立 auto-replies.json，按当前群 openid 映射读取。 */
   const autoReplyPane = h(AutoReplyManager, {
-    rules: (Array.isArray(groupOverrides?.[group]?.autoReplies) ? groupOverrides[group].autoReplies : []) as Array<{ keyword: string; reply: string; match: "contains" | "exact" }>,
+    rules: (Array.isArray(autoReplies?.[group]) ? autoReplies[group] : []) as Array<{ keyword: string; reply: string; match: "contains" | "exact" }>,
     groupName: groupInfoMap[group]?.group_name || group,
     onSave: async (rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => {
       if (!group) return { ok: false, error: t("pt.groupNoSelect") };

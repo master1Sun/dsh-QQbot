@@ -3,7 +3,7 @@
  * 草稿状态自包含（每次打开重新挂载、按 overrides 初始化）；保存时组装
  * 整份 groupOverrides 并回调 onSave(next, openid)，由父组件落盘并提示。
  *
- * 布局：字段按「群标识 / 触发与阈值 / 回复节奏 / 内容与过滤」四组卡片排列，
+ * 布局：字段按「群标识 / 会话方式 / 触发与阈值 / 回复节奏 / 内容与过滤」分组卡片排列，
  * 组内两列网格（窄屏自动一列）、控件通栏；避免旧版「标签—控件—说明」单列
  * 竖排把弹窗拉成一条长列表、控件只占 260px 而右半边全空。
  */
@@ -17,6 +17,8 @@ import type { RpcCall } from "../types.js";
 /** 覆盖编辑草稿：字符串形态（空串=跟随默认；开关用 on/off/空）。 */
 interface OverrideDraft {
   openid: string;
+  chatMode: string;
+  directHistoryMax: string;
   groupFullReply: string;
   valueThreshold: string;
   atContextMessages: string;
@@ -36,6 +38,8 @@ function buildDraft(overrides: Record<string, Record<string, unknown>>, openid: 
   const num = (v: unknown): string => (v === undefined || v === null ? "" : String(v));
   return {
     openid,
+    chatMode: ov.chatMode === "agent" || ov.chatMode === "direct" ? ov.chatMode : "",
+    directHistoryMax: num(ov.directHistoryMax),
     groupFullReply: tri(ov.groupFullReply),
     valueThreshold: num(ov.valueThreshold),
     atContextMessages: num(ov.atContextMessages),
@@ -99,6 +103,8 @@ export function OverrideDialog(props: {
     }
     // 只写入用户显式设置的字段，其余保持跟随机器人默认（原 saveOverride 逻辑）。
     const ov: Record<string, unknown> = {};
+    if (d.chatMode === "agent" || d.chatMode === "direct") ov.chatMode = d.chatMode;
+    if (d.directHistoryMax !== "") ov.directHistoryMax = Number(d.directHistoryMax);
     if (d.groupFullReply) ov.groupFullReply = d.groupFullReply === "on";
     if (d.valueThreshold !== "") ov.valueThreshold = Number(d.valueThreshold);
     if (d.atContextMessages !== "") ov.atContextMessages = Number(d.atContextMessages);
@@ -139,21 +145,26 @@ export function OverrideDialog(props: {
     }
   };
 
-  // ── 布局辅助 ────────────────────────────────────────────────────────────────
+  // ── 布局辅助：12 栅格等分 + 分组序号 + 统一字段结构 ────────────────────────
 
-  /** 分组卡：品牌色小方块 + 组名，下方字段网格。 */
-  const ovGroup = (groupKey: string, title: string, fields: any[]) =>
+  /** 分组卡：序号徽章 + 组名 + 延伸分隔线，下方 12 栅格字段。 */
+  const ovGroup = (groupKey: string, index: number, title: string, fields: any[]) =>
     h("section", { className: "qbot-ovGroup", key: groupKey },
       h("header", { className: "qbot-ovGroupHead" },
-        h("span", { className: "qbot-ovGroupDot", "aria-hidden": "true" }),
-        h("h3", null, title)),
+        h("span", { className: "qbot-ovGroupIndex", "aria-hidden": "true" }, String(index).padStart(2, "0")),
+        h("h3", null, title),
+        h("span", { className: "qbot-ovGroupLine", "aria-hidden": "true" })),
       h("div", { className: "qbot-ovGrid" }, ...fields));
 
-  /** 字段：标签 + 控件 + 一行说明；wide 时跨整行（openid / 敏感词）。 */
-  const ovField = (label: string, hint: string, control: any, wide?: boolean) =>
-    h("div", { className: `qbot-ovField${wide ? " is-wide" : ""}`, key: label },
+  /** 字段：标签 + 控件 + 一行说明；wide 通栏，span 指定 12 栅格跨列（默认 4）。 */
+  const ovField = (label: string, hint: string, control: any, opts?: { wide?: boolean; span?: number }) =>
+    h("div", {
+      className: "qbot-ovField",
+      key: label,
+      style: { "--ov-span": String(opts?.wide ? 12 : (opts?.span ?? 4)) } as React.CSSProperties,
+    },
       h("span", { className: "qbot-ovLabel" }, label),
-      control,
+      h("div", { className: "qbot-ovControl" }, control),
       hint ? h("span", { className: "qbot-ovHint" }, hint) : null);
 
   /** 下拉：value 取自草稿字段，空串选项 = 跟随默认。 */
@@ -179,7 +190,7 @@ export function OverrideDialog(props: {
   ];
 
   const form = h("div", { className: "qbot-ovForm" },
-    ovGroup("identity", t("group.secIdentity"), [
+    ovGroup("identity", 1, t("group.secIdentity"), [
       ovField(t("group.openid"), t("group.openidHintPicker"),
         h(OpenIdPicker, {
           chats: archiveChats.chats,
@@ -193,10 +204,23 @@ export function OverrideDialog(props: {
           placeholder: t("group.openid"),
           onChange: (v: string) => setOverrideField("openid", v),
           ariaLabel: t("group.openid"),
-        }), true),
+        }), { wide: true }),
     ]),
 
-    ovGroup("trigger", t("group.secTrigger"), [
+    ovGroup("session", 2, t("group.secSession"), [
+      ovField(t("session.chatMode"), t("group.chatModeHint"),
+        ovSelect("chatMode", t("session.chatMode"), [
+          h("option", { key: "", value: "" }, t("group.followDefault")),
+          h("option", { key: "agent", value: "agent" }, t("session.chatModeAgent")),
+          h("option", { key: "direct", value: "direct" }, t("session.chatModeDirect")),
+        ]), { span: 6 }),
+      ovField(t("group.directHistoryMax"), t("group.directHistoryMaxHint"),
+        ovSelect("directHistoryMax", t("group.directHistoryMax"), numOptions(
+          [0, 5, 10, 20, 30, 50, 100],
+          (n) => (n === 0 ? t("tune.offZero") : fmt("override.countOption", n)))), { span: 6 }),
+    ]),
+
+    ovGroup("trigger", 3, t("group.secTrigger"), [
       ovField(t("group.fullReply"), t("group.fullReplyHint"),
         ovSelect("groupFullReply", t("group.fullReply"), triOptions())),
       ovField(t("group.valueThreshold"), t("group.valueThresholdHint"),
@@ -210,22 +234,22 @@ export function OverrideDialog(props: {
           (n) => (n === 0 ? t("tune.offZero") : fmt("override.countOption", n))))),
     ]),
 
-    ovGroup("pacing", t("group.secPacing"), [
+    ovGroup("pacing", 4, t("group.secPacing"), [
       ovField(t("group.groupCooldown"), t("group.groupCooldownHint"),
-        ovSelect("groupCooldownMs", t("group.groupCooldown"), numOptions(COOLDOWN_OPTIONS, cooldownLabel))),
+        ovSelect("groupCooldownMs", t("group.groupCooldown"), numOptions(COOLDOWN_OPTIONS, cooldownLabel)), { span: 3 }),
       ovField(t("group.senderCooldown"), t("group.senderCooldownHint"),
-        ovSelect("senderCooldownMs", t("group.senderCooldown"), numOptions(COOLDOWN_OPTIONS, cooldownLabel))),
+        ovSelect("senderCooldownMs", t("group.senderCooldown"), numOptions(COOLDOWN_OPTIONS, cooldownLabel)), { span: 3 }),
       ovField(t("group.chunkLength"), t("group.chunkLengthHint"),
         ovSelect("replyChunkChars", t("group.chunkLength"), numOptions(
-          [200, 300, 500, 800, 1000, 1500, 2000, 3000, 4000], (n) => String(n)))),
+          [200, 300, 500, 800, 1000, 1500, 2000, 3000, 4000], (n) => String(n))), { span: 3 }),
       ovField(t("group.maxReplies"), t("group.maxRepliesHint"),
         ovSelect("maxRepliesPerMessage", t("group.maxReplies"), numOptions(
-          [1, 2, 3, 4, 5, 10, 20, 50], (n) => fmt("override.countOption", n)))),
+          [1, 2, 3, 4, 5, 10, 20, 50], (n) => fmt("override.countOption", n))), { span: 3 }),
     ]),
 
-    ovGroup("content", t("group.secContent"), [
+    ovGroup("content", 5, t("group.secContent"), [
       ovField(t("policy.markdown"), t("group.markdownHint"),
-        ovSelect("markdownReply", t("policy.markdown"), triOptions())),
+        ovSelect("markdownReply", t("policy.markdown"), triOptions()), { span: 6 }),
       // 长期记忆（memoryEnabled）已从界面移除（默认常开，仅 bots.json 可配）；
       // 草稿仍读取/回写该字段，避免保存时丢掉配置文件里已设置的值。
       ovField(t("feature.bannedWords"), t("group.bannedWordsHint"),
@@ -234,7 +258,7 @@ export function OverrideDialog(props: {
           placeholder: t("group.bannedWordsPlaceholder"),
           onChange: (ev: any) => setOverrideField("bannedWords", ev.target.value),
           "aria-label": t("feature.bannedWords"),
-        }), true),
+        }), { span: 6 }),
     ]));
 
   return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },

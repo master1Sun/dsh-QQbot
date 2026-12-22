@@ -9,6 +9,9 @@ import { MAX_REPLIES_DEFAULT } from "./passive-reply.js";
 /** 全部行为配置字段的默认值；建库/加载时用它把每个机器人补齐到完整结构。 */
 export const CONFIG_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze({
   workspacePath: "",
+  chatMode: "agent",
+  directHistoryMax: 20,
+  hideInDshChat: false,
   agentPreset: "",
   permissionPreset: "",
   model: "",
@@ -16,7 +19,7 @@ export const CONFIG_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze(
   allowC2c: true,
   allowGroups: ["*"],
   allowUsers: ["*"],
-  atContextMessages: 10,
+  atContextMessages: 2,
   groupBufferMax: 50,
   replyChunkChars: 1000,
   maxRepliesPerMessage: MAX_REPLIES_DEFAULT,
@@ -55,7 +58,6 @@ export const CONFIG_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze(
   welcomeMessage: "",
   reactionRecall: true,
   bannedWords: [],
-  autoReplies: [],
   memoryEnabled: true,
   guildMessageEvents: false,
   forumEvents: false,

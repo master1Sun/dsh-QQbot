@@ -30,6 +30,7 @@ import {
 import { botRoleInGroup } from "../qq/group-role.js";
 import type { Outbox } from "./outbox.js";
 import type { QuotaTracker } from "../infra/quota.js";
+import type { ChatVisibility } from "../infra/chat-visibility.js";
 import { tr } from "../../shared/reply-i18n.js";
 import { SILENT_MARKER, isSilentReply, type PassiveReplyRecord } from "../../shared/types.js";
 import { configForGroup } from "../../shared/config.js";
@@ -70,6 +71,8 @@ export interface ReplyPumpContext {
    * 把「跳过原因」写回对应任务条目，设置页可据此解释「为什么这次没发」。
    */
   onScheduleSilent?: (scheduleId: string, reason: string) => void | Promise<void>;
+  /** dsh 聊天列表显隐控制（hideInDshChat 开启时生效）。 */
+  chatVisibility?: ChatVisibility;
   logger: Pick<Console, "info" | "warn" | "error">;
 }
 
@@ -163,67 +166,23 @@ type SessionBus = {
   off(event: string, listener: (session: unknown, event: { type: string; data?: unknown }) => void): unknown;
 };
 
-export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, onScheduleSilent }: ReplyPumpContext): () => void {
-  const bus = ctx as SessionBus;
+/** 回复发送依赖，供直连模式与回复泵共用。 */
+export interface ReplySendDeps {
+  quota?: QuotaTracker;
+  outbox?: Outbox;
+  logger: Pick<Console, "info" | "warn" | "error">;
+  onScheduleSilent?: (scheduleId: string, reason: string) => void | Promise<void>;
+  archiveReply?: (bot: BotRuntime, record: PassiveReplyRecord, text: string) => void;
+}
 
-  /** 在飞的单聊流式回复：`appId:sessionId:turn` → 流。 */
-  const activeStreams = new Map<string, ActiveStream>();
-  /** 一条实时 attempt 的累积状态。 */
-  /**
-   * 宿主实时 token 流：`liveAttempts` 记录「本次 attempt 已产出的文本」。
-   *
-   * ⚠️ turn 只在 `start` 帧里带：`chunk` 帧的载荷是
-   * `{ type:'chunk', attemptId, revision, index, time, chunk }`——**没有 turn**。
-   * 早先按 `Number(frame.turn)` 取，chunk 帧上是 NaN，`isSafeInteger` 一判就 return，
-   * 于是「文本明明到了、会话也认出来了，却从头到尾没推过一帧」。
-   * 现在把 turn 从 start 帧记进 attempt，chunk 帧沿用。
-   */
-  const liveAttempts = new Map<string, LiveAttempt>();
-  /** 每个会话最近接受过的帧 revision：用于丢弃迟到/重复帧，保证实时正文顺序。 */
-  const liveRevisions = new Map<string, number>();
-  /**
-   * 已收尾的 turn：`appId:sessionId:turn` → 时间。
-   * 防止 turn/end 之后仍残留的实时帧把「下一条消息」的流式气泡提前开出来。
-   */
-  const finishedTurns = new Map<string, number>();
-  /** 流式熔断表：appId → 连续失败次数 / 冷却截止时间。 */
-  const streamFailures = new Map<string, { fails: number; until: number }>();
-  const streamKeyOf = (appId: string, sessionId: string, turn: number): string => `${appId}:${sessionId}:${turn}`;
-  const liveKeyOf = (appId: string, sessionId: string): string => `${appId}:${sessionId}`;
-  const streamBlocked = (appId: string): boolean => (streamFailures.get(appId)?.until ?? 0) > Date.now();
-  const resetStreamFailures = (appId: string): void => {
-    streamFailures.delete(appId);
-  };
-  /**
-   * 记一次流式失败；连续失败到阈值就熔断一段时间。
-   * 平台对「没有流式能力的机器人」是直接拒接口的，不熔断会在每条私聊回复上都白试一次。
-   */
-  const noteStreamFailure = (appId: string): void => {
-    const now = Date.now();
-    const prev = streamFailures.get(appId);
-    const fails = (prev?.fails ?? 0) + 1;
-    if (fails >= STREAM_BREAKER_FAILS) {
-      streamFailures.set(appId, { fails: 0, until: now + STREAM_BREAKER_COOLDOWN_MS });
-      logger.warn(
-        `[dsh-qqbot] 单聊流式连续失败 ${fails} 次，暂停 ${Math.round(STREAM_BREAKER_COOLDOWN_MS / 60_000)} 分钟：`
-        + "期间单聊回复走普通发送（确认开放平台已给该机器人开通流式消息能力）",
-      );
-      return;
-    }
-    streamFailures.set(appId, { fails, until: prev?.until ?? 0 });
-  };
-
-  const send = async (
+/** 创建 QQ 回复发送器：分片、引用、净化、语音、配额、出箱共用。 */
+export function createReplySender({ quota, outbox, logger, onScheduleSilent, archiveReply }: ReplySendDeps) {
+  return async (
     bot: BotRuntime,
-    sessionId: string,
+    record: PassiveReplyRecord,
     rawText: string,
-    recordOverride?: PassiveReplyRecord,
     opts: { noQuote?: boolean } = {},
   ) => {
-    // 优先用调用方按 turn 精确取出的记录（recordQueue 出队）：同一聊天并发多条消息时，
-    // recordBySession 只保留最新一条，直接读它会把 @ 消息的引用门控字段挤掉。
-    const record = recordOverride ?? bot.state.recordBySession.get(sessionId);
-    if (!record) return;
     // 生效配置 = 按群覆盖合并（群聊时群覆盖 > 机器人默认；单聊用机器人配置）。
     const config = record.target.scope === "group"
       ? configForGroup(bot.config, record.target.openid)
@@ -326,6 +285,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
           record.nextSeq += 1;
           bot.state.counters.replies += 1;
           logger.info(`[dsh-qqbot] 已发送语音回复 chat=${record.chatKey}（文字转语音）`);
+          archiveReply?.(bot, record, text);
           return;
         }
       } catch (error) {
@@ -341,6 +301,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
     // 否则「一条分 N 片的定时广播」会被记成 1+N 次主动消息（旧行为，明显超扣）。
     const isProactive = !record.msgId;
     const quotaPrepaid = record.scheduled === true;
+    let sentAny = false;
     for (const [index, chunk] of chunks.entries()) {
       if (record.nextSeq > limit) {
         logger.warn(`[dsh-qqbot] 消息 ${record.msgId} 被动回复次数已达上限，剩余内容未发送`);
@@ -393,6 +354,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
         // 记录自己发出的消息 id（供表情撤回 / /撤回 命令使用）。
         if (result.id) rememberSent(bot.state, record.chatKey, result.id);
         bot.state.counters.replies += 1;
+        sentAny = true;
       } catch (error) {
         // 主动兜底同样只在「平台明确拒绝」（确定未发送）时进行：
         // 结果不确定的失败重发会造成重复内容，直接入投递出箱由后台处理。
@@ -403,6 +365,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
             const fallback = await bot.client.sendReply(record.target, chunk, { markdown: false });
             if (fallback.id) rememberSent(bot.state, record.chatKey, fallback.id);
             bot.state.counters.proactive += 1;
+            sentAny = true;
             continue;
           } catch (fallbackError) {
             logger.error("[dsh-qqbot] 主动消息兜底也失败:", fallbackError);
@@ -426,6 +389,70 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
         break;
       }
     }
+    if (sentAny) archiveReply?.(bot, record, text);
+  };
+}
+
+export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, onScheduleSilent, chatVisibility }: ReplyPumpContext): () => void {
+  const bus = ctx as SessionBus;
+
+  /** 在飞的单聊流式回复：`appId:sessionId:turn` → 流。 */
+  const activeStreams = new Map<string, ActiveStream>();
+  /** 一条实时 attempt 的累积状态。 */
+  /**
+   * 宿主实时 token 流：`liveAttempts` 记录「本次 attempt 已产出的文本」。
+   *
+   * ⚠️ turn 只在 `start` 帧里带：`chunk` 帧的载荷是
+   * `{ type:'chunk', attemptId, revision, index, time, chunk }`——**没有 turn**。
+   * 早先按 `Number(frame.turn)` 取，chunk 帧上是 NaN，`isSafeInteger` 一判就 return，
+   * 于是「文本明明到了、会话也认出来了，却从头到尾没推过一帧」。
+   * 现在把 turn 从 start 帧记进 attempt，chunk 帧沿用。
+   */
+  const liveAttempts = new Map<string, LiveAttempt>();
+  /** 每个会话最近接受过的帧 revision：用于丢弃迟到/重复帧，保证实时正文顺序。 */
+  const liveRevisions = new Map<string, number>();
+  /**
+   * 已收尾的 turn：`appId:sessionId:turn` → 时间。
+   * 防止 turn/end 之后仍残留的实时帧把「下一条消息」的流式气泡提前开出来。
+   */
+  const finishedTurns = new Map<string, number>();
+  /** 流式熔断表：appId → 连续失败次数 / 冷却截止时间。 */
+  const streamFailures = new Map<string, { fails: number; until: number }>();
+  const streamKeyOf = (appId: string, sessionId: string, turn: number): string => `${appId}:${sessionId}:${turn}`;
+  const liveKeyOf = (appId: string, sessionId: string): string => `${appId}:${sessionId}`;
+  const streamBlocked = (appId: string): boolean => (streamFailures.get(appId)?.until ?? 0) > Date.now();
+  const resetStreamFailures = (appId: string): void => {
+    streamFailures.delete(appId);
+  };
+  /**
+   * 记一次流式失败；连续失败到阈值就熔断一段时间。
+   * 平台对「没有流式能力的机器人」是直接拒接口的，不熔断会在每条私聊回复上都白试一次。
+   */
+  const noteStreamFailure = (appId: string): void => {
+    const now = Date.now();
+    const prev = streamFailures.get(appId);
+    const fails = (prev?.fails ?? 0) + 1;
+    if (fails >= STREAM_BREAKER_FAILS) {
+      streamFailures.set(appId, { fails: 0, until: now + STREAM_BREAKER_COOLDOWN_MS });
+      logger.warn(
+        `[dsh-qqbot] 单聊流式连续失败 ${fails} 次，暂停 ${Math.round(STREAM_BREAKER_COOLDOWN_MS / 60_000)} 分钟：`
+        + "期间单聊回复走普通发送（确认开放平台已给该机器人开通流式消息能力）",
+      );
+      return;
+    }
+    streamFailures.set(appId, { fails, until: prev?.until ?? 0 });
+  };
+
+  const sendQq = createReplySender({ quota, outbox, logger, onScheduleSilent });
+  const send = (
+    bot: BotRuntime,
+    sessionId: string,
+    rawText: string,
+    recordOverride?: PassiveReplyRecord,
+    opts: { noQuote?: boolean } = {},
+  ) => {
+    const record = recordOverride ?? bot.state.recordBySession.get(sessionId);
+    return record ? sendQq(bot, record, rawText, opts) : Promise.resolve();
   };
 
   /**
@@ -1022,6 +1049,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
           if (!sessionId) return;
           const bot = bots.botForSession(sessionId);
           if (!bot) return;
+          if (bot.config.hideInDshChat) chatVisibility?.hide(sessionId);
           if (!bot.state.recordBySession.has(sessionId)) {
             // 会话已解绑：残留的流不能一直占着会话发送顺序槽位。
             abandonSessionStreams(bot.appId, sessionId);

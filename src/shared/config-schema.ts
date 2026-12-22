@@ -35,6 +35,8 @@ export interface ConfigFieldMeta {
   example?: readonly [string, string];
   /** [中文, English] 限制补充与配错的后果（取值范围由 min/max/options 自动生成，不必重复写）。 */
   notes?: readonly [string, string];
+  /** 仅按群配置可设，不出现在全局配置清单。 */
+  groupOnly?: boolean;
 }
 
 export interface ConfigFieldGroup {
@@ -60,6 +62,7 @@ const ENUM_ARCHIVE_MEDIA = ["off", "image", "imageVideo", "all"] as const;
 const ENUM_QUOTE = ["off", "at", "all"] as const;
 const ENUM_VOICE = ["off", "note", "download", "asr", "stt"] as const;
 const ENUM_LOCALE = ["zh", "en"] as const;
+const ENUM_CHAT_MODE = ["agent", "direct"] as const;
 
 /**
  * 字段清单。顺序与分组仅影响帮助面板展示；校验以 key 为准。
@@ -71,6 +74,18 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["Agent 工作区绝对路径，留空使用宿主默认工作区。设置页有目录选择器可直接挑。", "Absolute path to the agent workspace; empty = host default. Use the directory picker in settings."],
     example: ["D:\\projects\\mybot（Windows）或 /home/me/agent（Linux）", "D:\\projects\\mybot (Windows) or /home/me/agent (Linux)"],
     notes: ["路径必须真实存在且可读写；填了不存在的目录会导致会话启动失败。留空最省心。", "The path must exist and be readable/writable; a bad path prevents the session from starting. Leave empty to be safe."] },
+  { key: "chatMode", group: "session", type: "enum", options: ENUM_CHAT_MODE, labelKey: "session.chatMode", groupOnly: true,
+    help: ["回复生成方式：agent=走 dsh Agent 会话（可用工具/审批/提问）；direct=直连模型、不建 dsh 会话，后台执行。仅按群配置可设。", "Reply engine: agent = dsh Agent session (tools, approvals, questions); direct = direct LLM call with no dsh session. Group-level only."],
+    example: ["\"agent\"（默认）", "\"agent\" (default)"],
+    notes: ["direct 模式下 dsh 工具、技能、审批按钮、提问转 QQ 不可用；上下文由插件自己保存，见 directHistoryMax。", "In direct mode dsh tools, skills, approval buttons and question bridging are unavailable. Context is stored by the plugin; see directHistoryMax."] },
+  { key: "directHistoryMax", group: "session", type: "number", min: 0, max: 100, groupOnly: true,
+    help: ["直连模式每个聊天保留的历史轮数。仅按群配置可设。", "How many past turns to keep per chat in direct mode. Group-level only."],
+    example: ["20（默认）", "20 (default)"],
+    notes: ["0=不带历史；调大增加 token 消耗。仅 chatMode=direct 生效。", "0 = no history. Larger values cost more tokens. Only used when chatMode=direct."] },
+  { key: "hideInDshChat", group: "session", type: "boolean",
+    help: ["QQ 会话回合结束后自动归档，不在 dsh 聊天列表里显示，下一条消息前自动恢复。", "Archive QQ sessions after each turn so they stay out of the dsh chat list; restored before the next message."],
+    example: ["false（默认，正常显示）", "false (default, visible)"],
+    notes: ["只影响 dsh 聊天列表的可见性，不影响 QQ 收发、上下文与记忆；改完即生效。开启后手动点开的历史会话仍可查看。", "Affects only dsh chat-list visibility, not QQ delivery, context or memory. Takes effect immediately; manually opened sessions remain readable."] },
   { key: "agentPreset", group: "session", type: "string", labelKey: "session.preset",
     help: ["Agent 预设 id，留空跟随宿主默认。可选值见设置页下拉。", "Agent preset id; empty = host default. See the dropdown in settings."],
     example: ["留空（默认）", "empty (default)"],
@@ -145,7 +160,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     notes: ["只影响发给用户的回复语言，不影响设置页界面语言；填其它值会保存失败。", "Affects only replies to users, not the settings UI language. Other values fail validation."] },
   { key: "atContextMessages", group: "reply", type: "number", min: 0, max: 50, labelKey: "tune.atContext", hintKey: "tune.atContextHint",
     help: ["群内 @ 机器人时附带的最近消息条数。", "How many recent group messages to attach on @ mention."],
-    example: ["10（默认）", "10 (default)"],
+    example: ["2（默认）", "2 (default)"],
     notes: ["0=不附带历史；调太大每次 @ 都带一堆消息，显著增加 token，必须是 0–50 的整数。", "0=no history. Too large drags in many messages per @ and costs more tokens. Integer 0–50."] },
   { key: "groupBufferMax", group: "reply", type: "number", min: 0, max: 200,
     help: ["每个群的上下文缓冲最大条数。", "Max buffered context messages per group."],
@@ -267,10 +282,6 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     help: ["群消息命中这些词时撤回并跳过回复（敏感词过滤）。", "Recall the message and skip replying when it contains any of these words."],
     example: ["[\"广告\", \"刷单\"]（默认空数组 []）", "[\"spam\", \"scam\"] (default empty [])"],
     notes: ["按子串匹配，命中即撤回且不调用 AI；词太短可能误伤正常消息，词表默认 []。", "Substring match: a hit is recalled with no AI call. Too-short words cause false positives. Default []."] },
-  { key: "autoReplies", group: "features", type: "object[]",
-    help: ["关键词自动回复：命中关键词时由程序直接发预设文本，不调用 AI。", "Keyword auto-reply: send a preset text directly (no AI) when a keyword matches."],
-    example: ["[{\"keyword\":\"价格\",\"reply\":\"价目表在群里置顶～\",\"match\":\"contains\"}]", "[{\"keyword\":\"price\",\"reply\":\"See the pinned pricelist.\",\"match\":\"contains\"}]"],
-    notes: ["match=contains 按子串匹配（默认），exact 要求整段相等；忽略大小写与空格标点。按规则顺序取第一条命中，优先级放在敏感词与命令之后。", "match=contains (default) matches a substring; exact requires the whole message. Case/space/punctuation insensitive. First matching rule wins; runs after banned words and commands."] },
   { key: "memoryEnabled", group: "features", type: "boolean",
     help: ["每聊天开启长期记忆（跨 /new 保留上下文）。", "Enable per-chat long-term memory (context survives /new)."],
     example: ["true（默认，开启）", "true (default, on)"],
@@ -327,9 +338,9 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
 
 /** 允许出现在 groupOverrides 里的字段（与 shared/config.ts GROUP_OVERRIDE_FIELDS 一致）。 */
 export const GROUP_OVERRIDE_FIELDS: readonly string[] = [
-  "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
+  "chatMode", "directHistoryMax", "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
   "atContextMessages", "replyChunkChars", "maxRepliesPerMessage",
-  "markdownReply", "memoryEnabled", "bannedWords", "autoReplies",
+  "markdownReply", "memoryEnabled", "bannedWords",
 ];
 
 /** 校验问题的分类，渲染层据此生成中英提示。 */
@@ -443,7 +454,7 @@ export function parseAndValidate(text: string): ParsedResult {
   }
   const value = parsed;
   const issues: ManifestIssue[] = [];
-  const known = new Set(CONFIG_FIELDS.map((m) => m.key));
+  const known = new Set(CONFIG_FIELDS.filter((m) => !m.groupOnly).map((m) => m.key));
 
   // 未知字段：可能拼错，或写了不可通过 config.save 配置的系统级字段。
   for (const key of Object.keys(value)) {
@@ -451,7 +462,7 @@ export function parseAndValidate(text: string): ParsedResult {
   }
   // 已知字段逐项校验。
   for (const meta of CONFIG_FIELDS) {
-    if (!(meta.key in value)) continue;
+    if (meta.groupOnly || !(meta.key in value)) continue;
     const code = checkType(value[meta.key], meta);
     if (code) issues.push({ code, path: meta.key, detail: typeDetail(meta) });
   }
@@ -467,5 +478,5 @@ function typeDetail(meta: ConfigFieldMeta): string {
   return "";
 }
 
-/** 字段 key 清单：宿主侧 BOT_CONFIG_FIELDS 直接引用它，避免与字段表脱节。 */
-export const CONFIG_FIELD_KEYS: readonly string[] = CONFIG_FIELDS.map((f) => f.key);
+/** 全局字段 key 清单：宿主侧 BOT_CONFIG_FIELDS 直接引用它，避免与字段表脱节。 */
+export const CONFIG_FIELD_KEYS: readonly string[] = CONFIG_FIELDS.filter((f) => !f.groupOnly).map((f) => f.key);

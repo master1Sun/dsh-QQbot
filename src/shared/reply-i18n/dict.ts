@@ -29,6 +29,7 @@ export const cn: Readonly<Record<string, string>> = Object.freeze({
   "session.noneShort": "当前聊天还没有绑定会话。",
   "session.bound": "当前绑定会话：{0}",
   "session.unbound": "已解绑会话 {0}…，下一条消息开启全新会话。",
+  "session.directCleared": "已清空本聊天的直连上下文，下一条消息重新开始。",
 
   // ── cmd ──
   "cmd.unknown": "未知命令 {0}，输入 /help 查看可用命令。",
@@ -165,6 +166,7 @@ export const en: Readonly<Record<string, string>> = Object.freeze({
   "session.noneShort": "No session bound in this chat yet.",
   "session.bound": "Bound session: {0}",
   "session.unbound": "Session {0}… unbound; the next message starts a fresh session.",
+  "session.directCleared": "Direct context cleared; the next message starts fresh.",
 
   // ── cmd ──
   "cmd.unknown": "Unknown command {0}. Type /help to list commands.",

@@ -151,6 +151,8 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
   const [bots, setBots] = React.useState<BotsData | null>(null);
   const [catalogs, setCatalogs] = React.useState<Catalogs>(EMPTY_CATALOGS);
   const [form, setForm] = React.useState<Record<string, any>>({});
+  /** 关键词自动回复规则映射（群 openid → 规则列表），独立于机器人配置存储。 */
+  const [autoReplies, setAutoReplies] = React.useState<Record<string, Array<{ keyword: string; reply: string; match: "contains" | "exact" }>>>({});
   const [detailAppId, setDetailAppId] = React.useState("");
   const [view, setView] = React.useState<View>({ kind: "overview" });
   /** 工作区目录选择弹窗（不再占一个右栏视图，点「选择目录」浮层打开）。 */
@@ -172,11 +174,12 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
 
   const refresh = React.useCallback(async (appId?: string) => {
     try {
-      const [s, c, b, cat] = await Promise.all([
+      const [s, c, b, cat, ar] = await Promise.all([
         rpcCall("status"),
         rpcCall("config.get", appId ? { appId } : {}),
         rpcCall("bots.list"),
         rpcCall("catalogs"),
+        rpcCall("autoReply.list"),
       ]);
       if (!s.ok) flash(errText(s.error ?? t("common.statusReadFailed")), "error");
       if (c.ok) {
@@ -185,6 +188,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
       }
       if (b.ok) setBots(val(b) ?? null);
       if (cat.ok) setCatalogs({ ...EMPTY_CATALOGS, ...(val(cat) ?? {}) });
+      if (ar.ok) setAutoReplies((val(ar)?.map ?? {}) as Record<string, Array<{ keyword: string; reply: string; match: "contains" | "exact" }>>);
     } catch (error) {
       flash(error instanceof Error ? error.message : String(error), "error");
     }
@@ -349,8 +353,11 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
   const overrideGroupInfos = useGroupInfos(rpcCall, detailAppId, overrideIds);
 
   /** 覆盖字段拆成独立 chip 文案（卡片墙展示用）。 */
-  const overrideChips = (ov: Record<string, unknown>): string[] => {
+  const overrideChips = (openid: string, ov: Record<string, unknown>): string[] => {
     const parts: string[] = [];
+    if (ov.chatMode === "direct") parts.push(t("session.chatModeDirect"));
+    else if (ov.chatMode === "agent") parts.push(t("session.chatModeAgent"));
+    if (ov.directHistoryMax !== undefined) parts.push(fmt("group.summaryDirectHistory", String(ov.directHistoryMax)));
     if (ov.groupFullReply !== undefined) parts.push(fmt("group.summaryFullReply", ov.groupFullReply ? t("sched.form.onShort") : t("sched.form.offShort")));
     if (ov.valueThreshold !== undefined) parts.push(fmt("group.summaryThreshold", String(ov.valueThreshold)));
     if (ov.atContextMessages !== undefined) parts.push(fmt("group.summaryContext", String(ov.atContextMessages)));
@@ -361,6 +368,8 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     if (ov.markdownReply !== undefined) parts.push(fmt("group.summaryMarkdown", ov.markdownReply ? t("sched.form.onShort") : t("sched.form.offShort")));
     if (ov.memoryEnabled !== undefined) parts.push(fmt("group.summaryMemory", ov.memoryEnabled ? t("sched.form.onShort") : t("sched.form.offShort")));
     if (Array.isArray(ov.bannedWords) && ov.bannedWords.length > 0) parts.push(fmt("group.summaryBannedWords", ov.bannedWords.length));
+    const keywords = autoReplies[openid];
+    if (Array.isArray(keywords) && keywords.length > 0) parts.push(fmt("group.summaryAutoReplies", String(keywords.length)));
     return parts;
   };
 
@@ -371,15 +380,19 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     await saveField("groupOverrides", next);
   };
 
-  /** 保存某群的关键词回复规则：写进该群覆盖项，不影响其它群；空规则也保留覆盖（显式清空）。 */
+  /** 保存某群的关键词回复规则：写入独立 auto-replies.json，按群 openid 映射。 */
   const saveGroupAutoReplies = async (openid: string, rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => {
-    const next: Record<string, Record<string, unknown>> = { ...groupOverrides };
-    next[openid] = { ...(next[openid] ?? {}), autoReplies: rules };
-    const res = await saveField("groupOverrides", next);
-    if (!res.ok) return { ok: false, error: res.error };
-    // 回读确认：避免保存成功提示但覆盖没真正落盘。
-    const saved = (res.data?.groupOverrides ?? {}) as Record<string, unknown>;
-    if (!Array.isArray((saved[openid] as Record<string, unknown> | undefined)?.autoReplies)) {
+    const res = await rpcCall("autoReply.save", { groupOpenid: openid, rules });
+    if (!res.ok) {
+      const message = fmt("notice.saveFailedPrefix", errText(res.error));
+      flash(message, "error");
+      return { ok: false, error: message };
+    }
+    const data = val(res) ?? {};
+    const map = (data.map ?? {}) as Record<string, Array<{ keyword: string; reply: string; match: "contains" | "exact" }>>;
+    setAutoReplies(map);
+    const saved = map[openid];
+    if (rules.length > 0 && (!Array.isArray(saved) || saved.length !== rules.length)) {
       const message = fmt("notice.groupOverrideSaveNoEffect", `${openid.slice(0, 10)}…`);
       flash(message, "error");
       return { ok: false, error: message };
@@ -450,6 +463,18 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
         h("option", { key: o.value, value: o.value }, o.label))),
     });
   };
+
+  /** 数值映射开关：当前值 > offVal 视为开，开/关分别写入 onVal / offVal。 */
+  const numSwitchRow = (key: string, label: string, desc: string, onVal: number, offVal = 0) =>
+    SettingRow({
+      label, desc,
+      control: h("input", {
+        type: "checkbox", className: "qbot-switch",
+        checked: Number(form[key] ?? offVal) > offVal,
+        onChange: (e: any) => void saveField(key, e.target.checked ? onVal : offVal),
+        "aria-label": label,
+      }),
+    });
 
   // ── 机器人状态 ──────────────────────────────────────────────────────────────
   const detailBot = React.useMemo(
@@ -690,9 +715,9 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
       id: "pacing", label: t("cfg.groupPacing"), desc: t("cfg.groupPacingDesc"),
       rows: [
         // 先「回不回 / 回几条」这类量级，再冷却、上下文、分块、配额
-        numSelect("valueThreshold", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], (n) => (n === 0 ? t("tune.allZero") : fmt("override.scoreOption", n))),
+        numSwitchRow("valueThreshold", t("tune.aiJudge"), t("tune.aiJudgeHint"), 5),
         numSelect("maxRepliesPerMessage", [1, 2, 3, 4, 5, 10, 20, 50]),
-        numSelect("atContextMessages", [0, 2, 4, 6, 8, 10, 15, 20, 30, 50], (n) => (n === 0 ? t("tune.offZero") : fmt("override.countOption", n))),
+        numSwitchRow("atContextMessages", t("tune.atContextSwitch"), t("tune.atContextSwitchHint"), 2),
         numSelect("groupCooldownMs", COOLDOWN_OPTIONS, cooldownLabel),
         numSelect("senderCooldownMs", COOLDOWN_OPTIONS, cooldownLabel),
         numSelect("replyChunkChars", [200, 300, 500, 800, 1000, 1500, 2000, 3000, 4000]),
@@ -723,7 +748,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
           h("strong", null, t("group.empty")))
       : h("div", { className: "qbot-overrideGrid" },
           Object.entries(groupOverrides).map(([openid, ov]) => {
-            const chips = overrideChips(ov as Record<string, unknown>);
+            const chips = overrideChips(openid, ov as Record<string, unknown>);
             const groupName = overrideGroupInfos[openid]?.group_name?.trim();
             return h("div", { key: openid, className: "qbot-overrideCard" },
               h("div", { className: "qbot-overrideCardTop" },
@@ -890,6 +915,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
           rpcCall, appId: detailAppId, groups, onNotify: (text: string) => setNotice(text), embedded: true,
           focus: view.focus,
           groupOverrides,
+          autoReplies,
           onSaveAutoReplies: saveGroupAutoReplies,
         });
       case "guild":

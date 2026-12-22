@@ -236,6 +236,7 @@ export function ConfigManifestDialog(props: {
   const q = query.trim().toLowerCase();
   const helpGroups = CONFIG_GROUPS.map((group) => {
     const fields = CONFIG_FIELDS.filter((m) => {
+      if (m.groupOnly) return false;
       if (m.group !== group.id) return false;
       if (!q) return true;
       return m.key.toLowerCase().includes(q)
