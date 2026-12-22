@@ -21,7 +21,8 @@ import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { QrLoginManager } from "./qq/qr-login.js";
 import { createQqRule } from "./messaging/rule.js";
 import { QqWebhookRuntime, webhookRuleId } from "./webhook-runtime.js";
-import { resolveChatTarget } from "./messaging/state.js";
+import { resolveChatTarget, sessionIdOf } from "./messaging/state.js";
+import { recordTokenChat, recordTokenUsage } from "./infra/token-usage.js";
 import { ModerationService } from "./moderation/service.js";
 import { JoinApprovalService } from "./join-approval/service.js";
 import { installReplyPump } from "./messaging/reply.js";
@@ -56,6 +57,7 @@ import { ChatMemoryStore } from "./infra/memory.js";
 import { createChatVisibility } from "./infra/chat-visibility.js";
 import { createReplySender } from "./messaging/reply.js";
 import { createDirectChat } from "./messaging/direct-chat.js";
+import { createGroupValueJudge } from "./infra/value-judge.js";
 import { pruneArchive } from "./infra/archive.js";
 import { Outbox } from "./messaging/outbox.js";
 import { QuotaTracker } from "./infra/quota.js";
@@ -230,6 +232,21 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     const llm = (typeof host.get === "function" ? host.get("llm") : undefined) ?? host.llm;
     return llm as unknown as ScriptGenLlm | undefined;
   };
+  /**
+   * 非会话链路（直连 / 定时脚本生成）的 token 用量统一入口。
+   * 这两条链路不经过 session/event，宿主 stream 直接吐 usage chunk，需在此补记。
+   * 失败绝不影响主流程。
+   */
+  const recordOutOfSessionUsage = (appId: string | undefined, chatKey: string, usage: unknown): void => {
+    try {
+      const bot = (appId ? bots.get(appId) : undefined) ?? bots.primary();
+      if (!bot) return;
+      recordTokenUsage(bot.state.tokenDaily, usage);
+      recordTokenChat(bot.state.tokenChats, chatKey, usage);
+    } catch (error) {
+      logger.warn("[dsh-qqbot] 非会话 token 用量记录失败（不影响主流程）:", error instanceof Error ? error.message : error);
+    }
+  };
   // AI 群规审核服务：共享同一份 LLM 服务与模型选择，按群配置启用。
   const moderationService = new ModerationService(
     { getLlm: getHostLlm, resolveModel: resolveModelSel },
@@ -268,6 +285,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     store: schedules,
     resolveModel: resolveModelSel,
     getLlm: getHostLlm,
+    onUsage: (appId, usage) => recordOutOfSessionUsage(appId, "system:schedule", usage),
     logger,
   });
   // 主动消息每日配额：**按机器人分池**（各机器人独立额度与用量，互不挤占）。
@@ -613,6 +631,34 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     },
   });
 
+  // token 用量采集：宿主每个 step 提交一条 assistant/message 事件，data.usage 是
+  // 宿主 dsh-llm 的 TokenUsage（inputTokens/outputTokens/cacheReadTokens/...）。
+  // 一个 turn 可能多条 step，逐条累加；按 sessionId 反查归属机器人后记入其 state。
+  // 事件监听绝不抛错——用量统计失败不能影响会话主流程。
+  const tokenBus = ctx as unknown as {
+    on(event: "session/event", listener: (session: unknown, event: { type: string; data?: unknown }) => void): unknown;
+    off(event: "session/event", listener: (session: unknown, event: { type: string; data?: unknown }) => void): unknown;
+  };
+  const onTokenSessionEvent = (session: unknown, event: { type: string; data?: unknown }) => {
+    if (event?.type !== "assistant/message") return;
+    try {
+      const usage = (event.data as { usage?: unknown } | undefined)?.usage;
+      if (!usage || typeof usage !== "object") return; // 模型未上报用量 → 不记，UI 据此显示「未上报」
+      const sid = sessionIdOf(session);
+      if (!sid) return;
+      const bot = bots.findBySession(sid);
+      if (!bot) return; // 直连模式 / 未绑定会话无归属，跳过
+      recordTokenUsage(bot.state.tokenDaily, usage);
+      // 会话维度：按绑定记录的 scope:openid 归档，反查不到则归到 system:unknown。
+      const target = resolveChatTarget(bot.state, sid);
+      const chatKey = target ? `${target.scope}:${target.openid}` : "system:unknown";
+      recordTokenChat(bot.state.tokenChats, chatKey, usage);
+    } catch (error) {
+      logger.warn("[dsh-qqbot] token 用量采集失败（不影响会话）:", error instanceof Error ? error.message : error);
+    }
+  };
+  tokenBus.on("session/event", onTokenSessionEvent);
+
   // dsh 聊天列表显隐控制（按机器人 hideInDshChat 开关生效）。
   const chatVisibility = createChatVisibility(ctx, logger);
   // 直连模式：复用回复泵的分片/引用/净化/出箱链路，但不建 dsh 会话。
@@ -636,6 +682,13 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     memory,
     logger,
     sendReply: (bot, record, text) => directReplySender(bot, record, text),
+    onUsage: (bot, chatKey, usage) => recordOutOfSessionUsage(bot.appId, chatKey, usage),
+  });
+  // 群消息 AI 价值判断（失败时由规则层回退本地评分）。
+  const groupValueJudge = createGroupValueJudge({
+    getLlm: getHostLlm,
+    resolveModel: resolveModelSel,
+    logger,
   });
 
   /**
@@ -833,6 +886,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       memory,
       quota,
       moderation: moderationService,
+      valueJudge: groupValueJudge,
       logger,
       WebhookRuleId: ruleId,
     });
@@ -1140,6 +1194,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     } catch { /* 已卸载 */ }
     clearInterval(outboxTimer);
     stopJoinAuto();
+    try {
+      tokenBus.off("session/event", onTokenSessionEvent);
+    } catch { /* 总线已卸载 */ }
     if (runtimeRetryTimer) {
       clearInterval(runtimeRetryTimer);
       runtimeRetryTimer = null;

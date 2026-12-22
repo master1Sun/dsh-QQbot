@@ -45,7 +45,6 @@ import {
   useCountdown,
   val,
 } from "./ui.js";
-import { CSS_TEXT } from "./styles.js";
 import { useGroupInfos } from "./group-info.js";
 import { AddBotView } from "./add-bot-view.js";
 import { ArchiveDialog } from "./dialogs/archive-dialog.js";
@@ -61,6 +60,8 @@ import { ScheduleManager } from "./schedule-manager.js";
 import { setRpcCall } from "./right-panel/api.js";
 import { installScheduleWorkbenchView } from "./workbench/schedule-view.js";
 import { installSchedSendTasks } from "./workbench/sched-send-tasks.js";
+import { updateStore, publishUpdate, type UpdateState } from "./update-store.js";
+import { installStyles } from "./install-styles.js";
 
 export const name = "qqbot-settings";
 // locale：宿主语言服务（ctx.locale.register/bind），支撑设置界面双语。
@@ -98,40 +99,6 @@ const GUILD_UI_VISIBLE = false;
  *
  * 只保留**进行中（busy）**的快照：终态（成功/失败/无新版本）是短提示，
  * 按原样 8 秒后消失，不留 residue，避免下次进入设置页看到过期消息。 */
-
-interface UpdateState {
-  busy: boolean;
-  message: string;
-  done: boolean;
-}
-
-const UPDATE_IDLE: UpdateState = { busy: false, message: "", done: false };
-
-const updateStore = (() => {
-  let current: UpdateState = UPDATE_IDLE;
-  const listeners = new Set<(state: UpdateState) => void>();
-  return {
-    snapshot(): UpdateState {
-      return current;
-    },
-    publish(next: UpdateState): void {
-      // busy 结束即丢弃快照，只让当前挂载的组件把终态提示显示完。
-      current = next.busy ? next : UPDATE_IDLE;
-      for (const listener of [...listeners]) {
-        try { listener(next); } catch { /* 单个订阅者异常不影响其余 */ }
-      }
-    },
-    subscribe(listener: (state: UpdateState) => void): () => void {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-  };
-})();
-
-/** 写入更新状态并同步给所有挂载中的设置页实例。 */
-function publishUpdate(next: UpdateState): void {
-  updateStore.publish(next);
-}
 
 /** 右栏视图。全部在设置页内部切换，不打开任何弹窗。 */
 type View =
@@ -690,34 +657,32 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
 
   /**
    * 更多：按类型分四箱，箱子按权重排——会话与权限（最敏感）→ 安全与按钮 → 消息与归档 → 节奏与冷却（纯调参）。
-   * 会话箱只留「跟谁说话、在哪干活」：模型 → 预设 → 工作区 → 权限；
-   * 安全箱收「回不回、回的时候要守什么」：群全量回复 → 响应机器人 → 敏感词 → 回复语言 → 审批按钮 → SSRF；
-   * 归档箱「引用范围 → 媒体落盘」。
+   * 会话箱只留「跟谁说话、在哪干活」：模型 → 预设 → 工作区 → 权限 → 回复语言；
+   * 安全箱收「回不回、回的时候要守什么」：群全量回复 → 响应机器人 → 审批按钮 → SSRF；
+   * 归档箱「引用范围 → 媒体落盘 → 敏感词」。
    */
   const moreGroups: Array<{ id: string; label: string; desc: string; rows: any[] }> = [
     {
       id: "scope", label: t("cfg.groupScope"), desc: t("cfg.groupScopeDesc"),
-      rows: [modelRow, presetRow, workspaceRow, permissionRow],
+      rows: [modelRow, presetRow, workspaceRow, permissionRow, localeRow],
     },
     {
       id: "safety", label: t("cfg.groupSafety"), desc: t("cfg.groupSafetyDesc"),
       rows: [
         switchRow("groupFullReply"),
         switchRow("respondToBots"),
-        bannedWordsRow,
-        localeRow,
         switchRow("approvalButtons"),
         switchRow("ssrfGuard"),
       ],
     },
-    { id: "reply", label: t("cfg.groupReply"), desc: t("cfg.groupReplyDesc"), rows: [quoteRow, archiveMediaRow] },
+    { id: "reply", label: t("cfg.groupReply"), desc: t("cfg.groupReplyDesc"), rows: [quoteRow, archiveMediaRow, bannedWordsRow] },
     {
       id: "pacing", label: t("cfg.groupPacing"), desc: t("cfg.groupPacingDesc"),
       rows: [
         // 先「回不回 / 回几条」这类量级，再冷却、上下文、分块、配额
         numSwitchRow("valueThreshold", t("tune.aiJudge"), t("tune.aiJudgeHint"), 5),
-        numSelect("maxRepliesPerMessage", [1, 2, 3, 4, 5, 10, 20, 50]),
         numSwitchRow("atContextMessages", t("tune.atContextSwitch"), t("tune.atContextSwitchHint"), 2),
+        numSelect("maxRepliesPerMessage", [1, 2, 3, 4, 5, 10, 20, 50]),
         numSelect("groupCooldownMs", COOLDOWN_OPTIONS, cooldownLabel),
         numSelect("senderCooldownMs", COOLDOWN_OPTIONS, cooldownLabel),
         numSelect("replyChunkChars", [200, 300, 500, 800, 1000, 1500, 2000, 3000, 4000]),
@@ -1141,16 +1106,4 @@ export function apply(ctx: any) {
   installScheduleWorkbenchView();
   // 定时发送结果 → 文件工作台后台任务面板（WebSocket 订阅宿主 sched-send 广播）。
   installSchedSendTasks();
-}
-
-function installStyles(): () => void {
-  if (typeof document === "undefined") return () => {};
-  const existing = document.querySelector('style[data-plugin-css="dsh-qqbot"]');
-  if (existing) return () => {};
-  const style = document.createElement("style");
-  style.dataset.plugin = "@sunjuntao/dsh-qqbot";
-  style.dataset.pluginCss = "dsh-qqbot";
-  style.textContent = CSS_TEXT;
-  document.head.append(style);
-  return () => style.remove();
 }

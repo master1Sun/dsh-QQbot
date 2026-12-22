@@ -9,7 +9,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pluginDataDir } from "./store-file.js";
 import { toShanghaiISO } from "../../shared/time.js";
-import type { BotCounters } from "../../shared/types.js";
+import type { BotCounters, TokenChatDaily, TokenDaily } from "../../shared/types.js";
+import { normalizeTokenChats, normalizeTokenDaily, trimTokenChats, trimTokenDaily } from "./token-usage.js";
 
 export const ZERO_COUNTERS: BotCounters = { received: 0, sessions: 0, replies: 0, proactive: 0, errors: 0 };
 
@@ -25,8 +26,19 @@ function hourlyStatsPath(appId: string): string {
   return join(pluginDataDir(), "stats", `${appId.replace(/[^A-Za-z0-9_-]/g, "_")}.hourly.json`);
 }
 
+function tokenDailyStatsPath(appId: string): string {
+  return join(pluginDataDir(), "stats", `${appId.replace(/[^A-Za-z0-9_-]/g, "_")}.tokens.json`);
+}
+
+function tokenChatsStatsPath(appId: string): string {
+  return join(pluginDataDir(), "stats", `${appId.replace(/[^A-Za-z0-9_-]/g, "_")}.token-chats.json`);
+}
+
 /** 按天计数最多保留的天数，避免长期运行文件无限膨胀。 */
 const DAILY_KEEP_DAYS = 60;
+
+/** token 按天计数保留天数（与消息按天统计一致）。 */
+const TOKEN_KEEP_DAYS = 60;
 
 /** 按小时计数最多保留的小时数（够画 24 小时曲线 + 一天的对比余量）。 */
 const HOURLY_KEEP_HOURS = 72;
@@ -126,6 +138,48 @@ export class StatsStore {
       await writeFile(hourlyStatsPath(appId), JSON.stringify(trimmed, null, 2), "utf8");
     } catch (error) {
       this.#logger.warn(`[dsh-qqbot] 按小时统计落盘失败（机器人 ${appId}）:`, error);
+    }
+  }
+
+  /** 读某机器人的按天 token 用量；文件缺失/损坏返回空表。 */
+  async loadTokenDaily(appId: string): Promise<Record<string, TokenDaily>> {
+    try {
+      const raw = JSON.parse(await readFile(tokenDailyStatsPath(appId), "utf8")) as unknown;
+      return normalizeTokenDaily(raw);
+    } catch {
+      return {};
+    }
+  }
+
+  /** 落盘某机器人的按天 token 用量（只保留最近 TOKEN_KEEP_DAYS 天）。 */
+  async saveTokenDaily(appId: string, daily: Record<string, TokenDaily>): Promise<void> {
+    try {
+      await mkdir(join(pluginDataDir(), "stats"), { recursive: true });
+      const trimmed = trimTokenDaily(daily, TOKEN_KEEP_DAYS);
+      await writeFile(tokenDailyStatsPath(appId), JSON.stringify(trimmed, null, 2), "utf8");
+    } catch (error) {
+      this.#logger.warn(`[dsh-qqbot] token 用量统计落盘失败（机器人 ${appId}）:`, error);
+    }
+  }
+
+  /** 读某机器人的会话维度 token 明细；文件缺失/损坏返回空表。 */
+  async loadTokenChats(appId: string): Promise<Record<string, TokenChatDaily>> {
+    try {
+      const raw = JSON.parse(await readFile(tokenChatsStatsPath(appId), "utf8")) as unknown;
+      return normalizeTokenChats(raw);
+    } catch {
+      return {};
+    }
+  }
+
+  /** 落盘会话维度 token 明细（每个会话只保留最近 TOKEN_KEEP_DAYS 天）。 */
+  async saveTokenChats(appId: string, chats: Record<string, TokenChatDaily>): Promise<void> {
+    try {
+      await mkdir(join(pluginDataDir(), "stats"), { recursive: true });
+      const trimmed = trimTokenChats(chats, TOKEN_KEEP_DAYS);
+      await writeFile(tokenChatsStatsPath(appId), JSON.stringify(trimmed, null, 2), "utf8");
+    } catch (error) {
+      this.#logger.warn(`[dsh-qqbot] 会话 token 明细落盘失败（机器人 ${appId}）:`, error);
     }
   }
 }

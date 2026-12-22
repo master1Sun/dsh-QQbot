@@ -21,6 +21,8 @@ export interface DirectChatDeps {
   memory?: ChatMemoryStore;
   logger: Pick<Console, "info" | "warn" | "error">;
   sendReply: (bot: BotRuntime, record: PassiveReplyRecord, text: string) => Promise<void>;
+  /** 用量上报（可选）：把直连模式的 token 用量记入对应机器人与会话。 */
+  onUsage?: (bot: BotRuntime, chatKey: string, usage: unknown) => void;
 }
 
 export interface DirectChatRequest {
@@ -103,6 +105,9 @@ export function createDirectChat(deps: DirectChatDeps) {
       const stream = llm.stream({ provider: sel.provider, model: sel.model, system, messages, temperature: 0.7 });
       for await (const chunk of stream) {
         if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
+        if (chunk.type === "usage" && (chunk as { usage?: unknown }).usage) {
+          deps.onUsage?.(bot, chatKey, (chunk as { usage?: unknown }).usage);
+        }
       }
     } catch (error) {
       deps.logger.error("[dsh-qqbot] 直连模式模型调用失败:", error);

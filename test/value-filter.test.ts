@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  evaluateGroupMessage, createValueFilterState, buildGroupFullPrompt,
+  evaluateGroupMessage, evaluateGroupMessageWithJudge, createValueFilterState, buildGroupFullPrompt,
   type ValueFilterConfig,
 } from "../src/host/infra/value-filter.js";
 import type { QqMessagePayload } from "../src/shared/types.js";
@@ -121,4 +121,56 @@ test("buildGroupFullPrompt：触发消息不在缓冲时追加", () => {
   const prompt = buildGroupFullPrompt(trigger, context);
   assert.ok(prompt.includes("历史消息"));
   assert.ok(prompt.trimEnd().endsWith("alice: 新问题"));
+});
+
+test("AI 判断：采用模型返回的分数与理由", async () => {
+  const st = createValueFilterState();
+  let calls = 0;
+  const judge = async () => { calls += 1; return { score: 8, reason: "明确提问" }; };
+  const v = await evaluateGroupMessageWithJudge(msg("今天中午吃什么呢"), cfg(), st, judge);
+  assert.equal(calls, 1);
+  assert.equal(v.reply, true);
+  assert.equal(v.score, 8);
+  assert.ok(v.reasons[0]!.includes("AI 判断 8 分"));
+});
+
+test("AI 判断：低分按阈值拦截", async () => {
+  const st = createValueFilterState();
+  const v = await evaluateGroupMessageWithJudge(msg("小羊同学像傻子"), cfg(), st, async () => ({ score: 2, reason: "群友闲聊" }));
+  assert.equal(v.reply, false);
+  assert.equal(v.score, 2);
+  assert.equal(v.blockedBy, "below-threshold");
+});
+
+test("AI 判断：失败时回退本地规则评分", async () => {
+  const st = createValueFilterState();
+  const v = await evaluateGroupMessageWithJudge(
+    msg("机器人帮我写一段 Python 代码，我报错了不知道怎么处理"),
+    cfg(), st, async () => null,
+  );
+  assert.equal(v.reply, true);
+  assert.ok(v.score >= 8);
+  assert.ok(v.reasons.some((r) => r.includes("回退本地评分")));
+});
+
+test("AI 判断：重复刷屏硬拦截时不调用模型", async () => {
+  const st = createValueFilterState();
+  const t0 = 5_000_000;
+  let calls = 0;
+  const judge = async () => { calls += 1; return { score: 8, reason: "ok" }; };
+  const text = "这个问题我想确认一下具体应该怎么操作才行呢，麻烦大家帮我看看";
+  await evaluateGroupMessageWithJudge(msg(text), cfg(), st, judge, t0);
+  const second = await evaluateGroupMessageWithJudge(msg(text), cfg(), st, judge, t0 + 3000);
+  assert.equal(calls, 1);
+  assert.equal(second.blockedBy, "duplicate");
+});
+
+test("AI 判断：阈值 0 直接放行且不调用模型", async () => {
+  const st = createValueFilterState();
+  let calls = 0;
+  const v = await evaluateGroupMessageWithJudge(msg("😂"), cfg({ threshold: 0 }), st, async () => {
+    calls += 1; return { score: 1, reason: "" };
+  });
+  assert.equal(calls, 0);
+  assert.equal(v.reply, true);
 });

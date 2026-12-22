@@ -23,6 +23,7 @@ import { UserQuestionBridge } from "./messaging/user-question.js";
 import { QqApiClient } from "./qq/api.js";
 import { QqWsSource, type WsStatus } from "./qq/ws.js";
 import { StatsStore, ZERO_COUNTERS } from "./infra/stats.js";
+import { mergeTokenChats, mergeTokenDaily } from "./infra/token-usage.js";
 import { resolveConfig, type QqbotConfig } from "../shared/config.js";
 import { loadBotsFile, type BotsFile, type StoredBot } from "./infra/store-file.js";
 import type { BotState, QqEnvelope } from "../shared/types.js";
@@ -117,6 +118,10 @@ export class BotRuntimeManager {
   readonly #statsDailySaved = new Map<string, string>();
   /** appId → 最近一次落盘的按小时计数快照。 */
   readonly #statsHourlySaved = new Map<string, string>();
+  /** appId → 最近一次落盘的按天 token 用量快照。 */
+  readonly #statsTokenSaved = new Map<string, string>();
+  /** appId → 最近一次落盘的会话 token 明细快照。 */
+  readonly #statsTokenChatsSaved = new Map<string, string>();
   #statsTimer: ReturnType<typeof setInterval> | null = null;
   #syncing: Promise<void> | null = null;
   #primaryAppId = "";
@@ -395,10 +400,12 @@ export class BotRuntimeManager {
 
   /** 读回持久计数并与内存取 max 合并（启动时调用，异步不阻塞建连）。 */
   async #restoreCounters(bot: BotRuntime): Promise<void> {
-    const [saved, savedDaily, savedHourly] = await Promise.all([
+    const [saved, savedDaily, savedHourly, savedToken, savedTokenChats] = await Promise.all([
       this.#stats.load(bot.appId),
       this.#stats.loadDaily(bot.appId),
       this.#stats.loadHourly(bot.appId),
+      this.#stats.loadTokenDaily(bot.appId),
+      this.#stats.loadTokenChats(bot.appId),
     ]);
     const counters = bot.state.counters;
     for (const key of Object.keys(ZERO_COUNTERS) as (keyof typeof ZERO_COUNTERS)[]) {
@@ -412,6 +419,10 @@ export class BotRuntimeManager {
     for (const [hour, n] of Object.entries(savedHourly)) {
       if (n > (bot.state.hourlyReceived[hour] ?? 0)) bot.state.hourlyReceived[hour] = n;
     }
+    // token 按天逐字段取 max（单调递增，重启后继续累加）。
+    mergeTokenDaily(bot.state.tokenDaily, savedToken);
+    // 会话维度 token 明细同理（同 chatKey 同天取 max）。
+    mergeTokenChats(bot.state.tokenChats, savedTokenChats);
   }
 
   /** 把所有机器人的当前计数落盘（值无变化跳过）。 */
@@ -432,6 +443,16 @@ export class BotRuntimeManager {
       if (this.#statsHourlySaved.get(bot.appId) !== hourlyJson) {
         this.#statsHourlySaved.set(bot.appId, hourlyJson);
         await this.#stats.saveHourly(bot.appId, bot.state.hourlyReceived);
+      }
+      const tokenJson = JSON.stringify(bot.state.tokenDaily);
+      if (this.#statsTokenSaved.get(bot.appId) !== tokenJson) {
+        this.#statsTokenSaved.set(bot.appId, tokenJson);
+        await this.#stats.saveTokenDaily(bot.appId, bot.state.tokenDaily);
+      }
+      const tokenChatsJson = JSON.stringify(bot.state.tokenChats);
+      if (this.#statsTokenChatsSaved.get(bot.appId) !== tokenChatsJson) {
+        this.#statsTokenChatsSaved.set(bot.appId, tokenChatsJson);
+        await this.#stats.saveTokenChats(bot.appId, bot.state.tokenChats);
       }
     }
   }

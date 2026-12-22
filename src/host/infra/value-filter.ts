@@ -132,27 +132,38 @@ function sweep(state: ValueFilterState, now: number, config: ValueFilterConfig):
   trimKeys(state.senderTimes, MAX_TRACKED_KEYS);
 }
 
-/** 群消息价值评估：返回是否回复与评分依据。 */
-export function evaluateGroupMessage(
+/** AI 价值判断入参。 */
+export interface ValueJudgeContext {
+  content: string;
+  sender: string;
+  group: string;
+}
+
+/** AI 价值判断回调：返回 0–10 分与理由，失败返回 null。 */
+export type ValueJudge = (ctx: ValueJudgeContext) => Promise<{ score: number; reason?: string } | null>;
+
+interface PreparedWindow {
+  content: string;
+  sender: string;
+  group: string;
+  senderKey: string;
+  times: number[];
+  repeated: boolean;
+  repeatHits: number;
+  fpLength: number;
+}
+
+/** 记录消息窗口并做重复/刷屏硬拦截。 */
+function prepareWindow(
   payload: QqMessagePayload,
   filter: ValueFilterConfig,
   state: ValueFilterState,
-  now = Date.now(),
-): ValueVerdict {
+  now: number,
+): { prepared?: PreparedWindow; blocked?: ValueVerdict } {
   const content = (payload.content ?? "").trim();
   const sender = payload.author?.id || payload.author?.member_openid || "";
   const group = payload.group_openid ?? "";
-  const reasons: string[] = [];
   const senderKey = `${group}:${sender}`;
-
-  // 阈值 0 = 完全不设限：不评分、不冷却、不拦重复/刷屏，收到群消息就回复。
-  // 这是用户显式选择的语义（设置页提示「0（完全不设限）」），所以在这里就早退，
-  // 连窗口状态都不记录——既不会误挡后续消息，也避免长期无意义地增长内存。
-  if (filter.threshold <= 0) {
-    return { reply: true, score: 10, reasons: ["阈值 0：完全不设限"] };
-  }
-
-  // —— 窗口状态（无论最终结果如何都更新，保证滑动窗口准确） ——
   const fp = fingerprint(content);
   let texts = state.recentTexts.get(group);
   if (!texts) {
@@ -164,7 +175,6 @@ export function evaluateGroupMessage(
   const repeatHits = repeated ? (prior!.hits + 1) : 1;
   if (fp) texts.set(fp, { at: now, hits: repeatHits });
   for (const [key, rec] of texts) if (now - rec.at > TEXT_TTL_MS) texts.delete(key);
-  // 容量控制：只淘汰最旧项，不再用 clear() 把刚写入的指纹一起抹掉（旧实现会让去重短暂失效）。
   trimKeys(texts, 64);
 
   const times = (state.senderTimes.get(senderKey) ?? []).filter((t) => now - t < FLOOD_WINDOW_MS);
@@ -172,65 +182,127 @@ export function evaluateGroupMessage(
   state.senderTimes.set(senderKey, times);
   sweep(state, now, filter);
 
-  // —— 硬拦截：重复刷屏 / 同人连发 ——
-  // 旧实现重复消息只扣 3 分，仍能过阈值；刷屏场景应当直接不回复。
-  // 短句（归一化后 < 5 字）容易与正常寒暄撞指纹，要求累计 3 次才拦。
   if (repeated && (fp.length >= 5 || repeatHits >= 3)) {
-    return { reply: false, score: 0, reasons: [`60 秒内重复消息（第 ${repeatHits} 次）`], blockedBy: "duplicate" };
+    return {
+      blocked: { reply: false, score: 0, reasons: [`60 秒内重复消息（第 ${repeatHits} 次）`], blockedBy: "duplicate" },
+    };
   }
   if (times.length >= FLOOD_HARD_LIMIT) {
-    return { reply: false, score: 0, reasons: [`同人 60 秒内连发 ${times.length} 条`], blockedBy: "flood" };
+    return {
+      blocked: { reply: false, score: 0, reasons: [`同人 60 秒内连发 ${times.length} 条`], blockedBy: "flood" },
+    };
   }
+  return {
+    prepared: { content, sender, group, senderKey, times, repeated, repeatHits, fpLength: fp.length },
+  };
+}
 
-  // —— 评分：意图分（互斥）+ 内容分（封顶）+ 噪声惩罚 ——
+/** 本地规则评分（0–10）。 */
+function localScore(p: PreparedWindow): { score: number; reasons: string[] } {
+  const reasons: string[] = [];
   let score = 0;
-  const asks = ASK_RE.test(content);
-  const asksBot = asks && AI_RE.test(content);
+  const asks = ASK_RE.test(p.content);
+  const asksBot = asks && AI_RE.test(p.content);
   if (asks) { score += 4.5; reasons.push("明确求助/请求 +4.5"); }
-  else if (QUESTION_RE.test(content)) { score += 3.5; reasons.push("疑问句 +3.5"); }
+  else if (QUESTION_RE.test(p.content)) { score += 3.5; reasons.push("疑问句 +3.5"); }
 
   let substance = 0;
-  if (AI_RE.test(content)) { substance += 1.5; reasons.push("指向机器人/AI +1.5"); }
-  if (TECH_RE.test(content)) { substance += 1.5; reasons.push("技术内容 +1.5"); }
-  if (CODE_URL_RE.test(content)) { substance += 1; reasons.push("链接/代码痕迹 +1"); }
-  if (content.length >= 30) { substance += 1.5; reasons.push("内容充实 +1.5"); }
-  else if (content.length >= 12) { substance += 0.8; reasons.push("内容完整 +0.8"); }
+  if (AI_RE.test(p.content)) { substance += 1.5; reasons.push("指向机器人/AI +1.5"); }
+  if (TECH_RE.test(p.content)) { substance += 1.5; reasons.push("技术内容 +1.5"); }
+  if (CODE_URL_RE.test(p.content)) { substance += 1; reasons.push("链接/代码痕迹 +1"); }
+  if (p.content.length >= 30) { substance += 1.5; reasons.push("内容充实 +1.5"); }
+  else if (p.content.length >= 12) { substance += 0.8; reasons.push("内容完整 +0.8"); }
   substance = Math.min(4, substance);
   score += substance;
   if (asksBot) { score += 1.5; reasons.push("点名机器人求助 +1.5"); }
 
-  if (NOISE_RE.test(content)) { score -= 5; reasons.push("纯表情/标点/数字 -5"); }
-  else if (content.length <= 3 && !asks && !QUESTION_RE.test(content)) {
+  if (NOISE_RE.test(p.content)) { score -= 5; reasons.push("纯表情/标点/数字 -5"); }
+  else if (p.content.length <= 3 && !asks && !QUESTION_RE.test(p.content)) {
     score -= 2; reasons.push("无意图短句 -2");
   }
-  if (repeated) { score -= 3; reasons.push("60 秒内重复 -3"); }
-  if (times.length >= FLOOD_SOFT_LIMIT) { score -= 2; reasons.push(`同人 60 秒内 ${times.length} 条 -2`); }
-  score = Math.max(0, Math.min(10, Math.round(score)));
+  if (p.repeated) { score -= 3; reasons.push("60 秒内重复 -3"); }
+  if (p.times.length >= FLOOD_SOFT_LIMIT) { score -= 2; reasons.push(`同人 60 秒内 ${p.times.length} 条 -2`); }
+  return { score: Math.max(0, Math.min(10, Math.round(score))), reasons };
+}
 
-  // 先判内容，再判冷却：低分消息不占用冷却判定的日志，也让「为什么没回」更可解释。
+/** 阈值判定与冷却检查。 */
+function finishVerdict(
+  p: PreparedWindow,
+  filter: ValueFilterConfig,
+  state: ValueFilterState,
+  score: number,
+  reasons: string[],
+  now: number,
+): ValueVerdict {
   if (score < filter.threshold) {
     return { reply: false, score, reasons, blockedBy: "below-threshold" };
   }
-  if (group) {
-    const lastGroup = state.lastGroupReplyAt.get(group) ?? 0;
-    // 必须判断 > 0：0 表示「从未回复过」，不能直接拿 now - 0 去比冷却
-    // （时钟回拨 / 注入时间时会被误判成刚回复过，第一条消息就发不出去）。
+  if (p.group) {
+    const lastGroup = state.lastGroupReplyAt.get(p.group) ?? 0;
     if (lastGroup > 0 && now - lastGroup < filter.groupCooldownMs) {
       return { reply: false, score, reasons, blockedBy: "cooldown-group" };
     }
   }
-  const lastSender = state.lastSenderReplyAt.get(senderKey) ?? 0;
+  const lastSender = state.lastSenderReplyAt.get(p.senderKey) ?? 0;
   if (lastSender > 0 && now - lastSender < filter.senderCooldownMs) {
     return { reply: false, score, reasons, blockedBy: "cooldown-sender" };
   }
-
-  if (group) state.lastGroupReplyAt.set(group, now);
-  state.lastSenderReplyAt.set(senderKey, now);
-  // sweep 有 30s 节流，而这两张表在 sweep 之后才写入；这里再做一次 O(1) 早退的
-  // 容量兜底，保证「任意时刻都不超过 cap」而不是「下次清扫后才回落」。
+  if (p.group) state.lastGroupReplyAt.set(p.group, now);
+  state.lastSenderReplyAt.set(p.senderKey, now);
   trimKeys(state.lastGroupReplyAt, MAX_TRACKED_KEYS);
   trimKeys(state.lastSenderReplyAt, MAX_TRACKED_KEYS);
   return { reply: true, score, reasons };
+}
+
+/** 群消息价值评估（本地规则打分）：返回是否回复与评分依据。 */
+export function evaluateGroupMessage(
+  payload: QqMessagePayload,
+  filter: ValueFilterConfig,
+  state: ValueFilterState,
+  now = Date.now(),
+): ValueVerdict {
+  if (filter.threshold <= 0) {
+    return { reply: true, score: 10, reasons: ["阈值 0：完全不设限"] };
+  }
+  const prep = prepareWindow(payload, filter, state, now);
+  if (prep.blocked) return prep.blocked;
+  const p = prep.prepared!;
+  const { score, reasons } = localScore(p);
+  return finishVerdict(p, filter, state, score, reasons, now);
+}
+
+/** 群消息价值评估（AI 打分）：模型不可用或失败时回退本地规则。 */
+export async function evaluateGroupMessageWithJudge(
+  payload: QqMessagePayload,
+  filter: ValueFilterConfig,
+  state: ValueFilterState,
+  judge: ValueJudge,
+  now = Date.now(),
+): Promise<ValueVerdict> {
+  if (filter.threshold <= 0) {
+    return { reply: true, score: 10, reasons: ["阈值 0：完全不设限"] };
+  }
+  const prep = prepareWindow(payload, filter, state, now);
+  if (prep.blocked) return prep.blocked;
+  const p = prep.prepared!;
+  let judged: { score: number; reason?: string } | null = null;
+  try {
+    judged = await judge({ content: p.content, sender: p.sender, group: p.group });
+  } catch {
+    judged = null;
+  }
+  let score: number;
+  let reasons: string[];
+  if (judged && Number.isFinite(judged.score)) {
+    score = Math.max(0, Math.min(10, Math.round(judged.score)));
+    const reason = (judged.reason ?? "").trim();
+    reasons = [`AI 判断 ${score} 分${reason ? `：${reason}` : ""}`];
+  } else {
+    const local = localScore(p);
+    score = local.score;
+    reasons = [...local.reasons, "AI 判断不可用，回退本地评分"];
+  }
+  return finishVerdict(p, filter, state, score, reasons, now);
 }
 
 /**

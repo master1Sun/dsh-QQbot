@@ -516,6 +516,14 @@ export async function listArchiveChats(opts: { bot?: string; limit?: number } = 
   return { chats, moreAvailable: map.size > chats.length };
 }
 
+/** 归档磁盘占用按用途分类：消息记录（会话目录 + _legacy）与三类媒体。 */
+export interface ArchiveStorageKinds {
+  messages: number;
+  images: number;
+  videos: number;
+  files: number;
+}
+
 /** 递归统计归档目录占用的磁盘字节数与文件数（含月份文件 + 媒体 + _legacy）。 */
 async function archiveStorage(dir = archiveRoot()): Promise<{ bytes: number; files: number }> {
   let bytes = 0;
@@ -544,6 +552,35 @@ async function archiveStorage(dir = archiveRoot()): Promise<{ bytes: number; fil
   return { bytes, files };
 }
 
+/**
+ * 按用途统计归档磁盘占用：顶层 images / videos / files 目录各归其类，
+ * 其余（group_* / c2c_* / _legacy / 散落旧文件）合并为消息记录。
+ * 只递归一层顶层，媒体目录内部直接交给 archiveStorage 汇总，避免重复计数。
+ */
+export async function archiveStorageKinds(root = archiveRoot()): Promise<ArchiveStorageKinds> {
+  const kinds: ArchiveStorageKinds = { messages: 0, images: 0, videos: 0, files: 0 };
+  let entries: import("node:fs").Dirent[] = [];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return kinds;
+  }
+  for (const entry of entries) {
+    const name = entry.name;
+    const kind: keyof ArchiveStorageKinds = name === "images" ? "images" : name === "videos" ? "videos" : name === "files" ? "files" : "messages";
+    try {
+      if (entry.isDirectory()) {
+        kinds[kind] += (await archiveStorage(join(root, name))).bytes;
+      } else if (entry.isFile()) {
+        kinds[kind] += (await stat(join(root, name))).size;
+      }
+    } catch {
+      // 单个目录/文件不可读：跳过
+    }
+  }
+  return kinds;
+}
+
 export interface ArchiveStats {
   total: number;
   chats: number;
@@ -552,11 +589,23 @@ export interface ArchiveStats {
   kinds: { inbound: number; reply: number; proactive: number };
   scopes: { group: number; c2c: number };
   months: Array<{ month: string; count: number }>;
-  topChats: Array<{ chat: string; scope: "group" | "c2c"; name: string; count: number }>;
+  /** 活跃会话排行（按累计归档消息条数），含三类消息拆分与最近活跃时间。 */
+  topChats: Array<{
+    chat: string;
+    scope: "group" | "c2c";
+    name: string;
+    count: number;
+    kinds: { inbound: number; reply: number; proactive: number };
+    lastAt: string;
+  }>;
   /** 归档目录占用磁盘字节数（含媒体与 _legacy）。 */
   bytes: number;
   /** 归档目录文件数。 */
   files: number;
+  /** 按用途拆分的磁盘占用字节数（消息记录 / 图片 / 视频 / 文件）。 */
+  storageKinds: ArchiveStorageKinds;
+  /** 今日（上海日期）入站 / 回复 / 主动 条数。 */
+  today: { inbound: number; reply: number; proactive: number };
 }
 
 /** 运营总览用：一次扫描聚合归档的消息分类、会话来源、月份与活跃会话。 */
@@ -564,7 +613,15 @@ export async function archiveStats(bot = ""): Promise<ArchiveStats> {
   await ensureMigration();
   const kinds = { inbound: 0, reply: 0, proactive: 0 };
   const scopes = { group: 0, c2c: 0 };
-  const chats = new Map<string, { scope: "group" | "c2c"; name: string; count: number }>();
+  const today = { inbound: 0, reply: 0, proactive: 0 };
+  const todayKey = toShanghaiISO().slice(0, 10);
+  const chats = new Map<string, {
+    scope: "group" | "c2c";
+    name: string;
+    count: number;
+    kinds: { inbound: number; reply: number; proactive: number };
+    lastAt: string;
+  }>();
   const months = new Map<string, number>();
   let total = 0;
   for (const file of await listMonthFiles()) {
@@ -587,29 +644,41 @@ export async function archiveStats(bot = ""): Promise<ArchiveStats> {
       total += 1;
       kinds[rec.kind] += 1;
       scopes[scope] += 1;
+      const ts = typeof rec.ts === "string" ? rec.ts : "";
+      if (ts.slice(0, 10) === todayKey) today[rec.kind] += 1;
       const key = `${scope}:${openid}`;
       const prev = chats.get(key);
       if (prev) {
         prev.count += 1;
+        prev.kinds[rec.kind] += 1;
+        if (ts > prev.lastAt) prev.lastAt = ts;
         if (scope === "c2c" && !prev.name && rec.senderName) prev.name = rec.senderName;
       } else {
-        chats.set(key, { scope, name: scope === "c2c" && rec.senderName ? rec.senderName : "", count: 1 });
+        chats.set(key, {
+          scope,
+          name: scope === "c2c" && rec.senderName ? rec.senderName : "",
+          count: 1,
+          kinds: { inbound: rec.kind === "inbound" ? 1 : 0, reply: rec.kind === "reply" ? 1 : 0, proactive: rec.kind === "proactive" ? 1 : 0 },
+          lastAt: ts,
+        });
       }
-      const month = monthOf(typeof rec.ts === "string" ? rec.ts : "", file.month);
+      const month = monthOf(ts, file.month);
       if (month) months.set(month, (months.get(month) ?? 0) + 1);
     }
   }
   const list = [...chats.entries()].map(([chat, v]) => ({ chat, ...v }));
-  const storage = await archiveStorage();
+  const [storage, storageKinds] = await Promise.all([archiveStorage(), archiveStorageKinds()]);
   return {
     total,
     bytes: storage.bytes,
     files: storage.files,
+    storageKinds,
     chats: list.length,
     groups: list.filter((c) => c.scope === "group").length,
     dmChats: list.filter((c) => c.scope === "c2c").length,
     kinds,
     scopes,
+    today,
     months: [...months.entries()].map(([month, count]) => ({ month, count }))
       .sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : 0)).slice(0, 6),
     topChats: list.slice().sort((a, b) => b.count - a.count).slice(0, 5),

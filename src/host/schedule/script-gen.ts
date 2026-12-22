@@ -72,7 +72,7 @@ export interface ScriptGenLlm {
     system: string;
     messages: unknown[];
     temperature?: number;
-  }): AsyncIterable<{ type: string; text?: string }>;
+  }): AsyncIterable<{ type: string; text?: string; usage?: unknown }>;
 }
 
 export interface ScriptGeneratorDeps {
@@ -81,6 +81,8 @@ export interface ScriptGeneratorDeps {
   resolveModel: (appId?: string) => { provider: string; model: string } | undefined;
   /** 取宿主 LLM 服务（可能未就绪）。 */
   getLlm: () => ScriptGenLlm | undefined;
+  /** 用量上报（可选）：把定时生成的 token 用量记入对应机器人。 */
+  onUsage?: (appId: string | undefined, usage: unknown) => void;
   logger: Pick<Console, "info" | "warn" | "error">;
 }
 
@@ -92,7 +94,7 @@ export interface ScriptGenerator {
 }
 
 export function createScriptGenerator(deps: ScriptGeneratorDeps): ScriptGenerator {
-  const { store, resolveModel, getLlm, logger } = deps;
+  const { store, resolveModel, getLlm, onUsage, logger } = deps;
   const inflight = new Set<string>();
   const markFailed = async (entry: ScheduleEntry, message: string): Promise<void> => {
     entry.genStatus = "error";
@@ -130,6 +132,7 @@ export function createScriptGenerator(deps: ScriptGeneratorDeps): ScriptGenerato
       let out = "";
       for await (const chunk of stream) {
         if (chunk.type === "text-delta") out += chunk.text ?? "";
+        if (chunk.type === "usage" && chunk.usage) onUsage?.(entry.appId, chunk.usage);
       }
       const parsed = parseScriptOutput(out);
       if (!parsed) {

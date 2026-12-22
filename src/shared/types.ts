@@ -89,6 +89,39 @@ export interface BotCounters {
   errors: number;
 }
 
+/**
+ * 单日 token 用量（来自宿主 session/event 的 assistant/message.usage）。
+ *
+ * 字段与宿主 TokenUsage 对齐；cacheRead / cacheWrite / reasoning 是细分，
+ * 不重复计入 input / output——总量恒为 input + output。
+ * steps = 产生用量的 step 次数（每个带 usage 的 assistant/message 记一次），
+ * 用它区分「模型未上报用量」（steps=0）与「上报了但用量恰好很小」。
+ */
+export interface TokenDaily {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+  steps: number;
+}
+
+/** 带总量字段的 token 汇总（RPC → UI 用；total = input + output）。 */
+export interface TokenAggregate extends TokenDaily {
+  total: number;
+}
+
+/**
+ * 会话维度的 token 用量明细：每个会话按天聚合。
+ * chatKey 形如 `group:<群openid>` / `c2c:<用户openid>` / `system:<来源>`；
+ * scope 为 `group`（群）/ `c2c`（私聊）/ `system`（定时生成等无聊天归属）。
+ */
+export interface TokenChatDaily {
+  chatKey: string;
+  scope: "group" | "c2c" | "system";
+  days: Record<string, TokenDaily>;
+}
+
 /** rule / routes / reply pump 共享的运行状态。 */
 export interface BotState {
   /** deliveryId → 被动回复记录（rule 写入，绑定会话后由 reply pump 消费）。 */
@@ -139,6 +172,10 @@ export interface BotState {
   dailyReceived: Record<string, number>;
   /** 按小时收到消息数（上海时间 YYYY-MM-DDTHH → 条数），供运营总览 24 小时曲线使用。 */
   hourlyReceived: Record<string, number>;
+  /** 按天 token 用量（上海日期 YYYY-MM-DD → 明细），供运营总览用量卡片使用。 */
+  tokenDaily: Record<string, TokenDaily>;
+  /** 按会话维度的 token 用量明细（chatKey → 按天明细），供按群/私聊拆分展示。 */
+  tokenChats: Record<string, TokenChatDaily>;
 }
 
 /** QQ 事件信封（WebSocket 接收源组装，与官方 webhook 推送体同构）。 */

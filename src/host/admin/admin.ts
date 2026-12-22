@@ -22,7 +22,14 @@ import { createAiUpdateHandlers } from "./handlers/ai-update.js";
 import type { QrLoginManager } from "../qq/qr-login.js";
 import type { ScheduleStore, Scheduler } from "../schedule/schedule.js";
 import type { ScriptGenerator } from "../schedule/script-gen.js";
-import { toShanghaiISO } from "../../shared/time.js";
+import { toShanghaiISO, shanghaiWallClock } from "../../shared/time.js";
+import {
+  legacyChatFromDaily,
+  sumChatSummaries,
+  summarizeTokenChats,
+  tokenTotal,
+  ZERO_TOKEN_DAILY,
+} from "../infra/token-usage.js";
 import type { BotRuntimeManager, BotRuntime } from "../bots.js";
 import {
   patchBotConfig,
@@ -131,6 +138,49 @@ export function createAdminService(ctx: AdminServiceContext) {
       bots: bots.list().map(botSummary),
     },
   });
+
+  /**
+   * token 用量：按天返回最近 30 天的明细 + 今日 + 累计 + 是否上报过。
+   * 未指定 appId 时取主机器人；指定但不存在时返回空表（不报错，前端显示「未上报」）。
+   */
+  const tokenStats = (payload: Record<string, unknown>) => {
+    const appId = typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
+    const bot = bots.get(appId) ?? bots.primary();
+    const daily = (bot?.state.tokenDaily ?? {}) as Record<string, import("../../shared/types.js").TokenDaily>;
+    const now = shanghaiWallClock();
+
+    // 会话维度明细：优先用新表；新表为空但旧表有数据（升级前记录）时用旧表兜底，
+    // 保证历史用量在按群/私聊拆分的视图里也能看到（归到「系统 / 历史」）。
+    const rawChats = (bot?.state.tokenChats ?? {}) as Record<string, import("../../shared/types.js").TokenChatDaily>;
+    const chats = Object.keys(rawChats).length ? rawChats : legacyChatFromDaily(daily);
+    const summaries = summarizeTokenChats(chats, now);
+    const periods = sumChatSummaries(summaries);
+
+    const scopeKeys = ["group", "c2c", "system"] as const;
+    const scopes: Record<string, ReturnType<typeof sumChatSummaries>> = {};
+    for (const scope of scopeKeys) {
+      scopes[scope] = sumChatSummaries(summaries.filter((s) => s.scope === scope));
+    }
+
+    // 近 30 天趋势仍用全局按天表（与旧版一致，历史数据完整）。
+    const dayKeys = Object.keys(daily).sort();
+    const recent = dayKeys.slice(-30).map((day) => {
+      const e = daily[day] ?? ZERO_TOKEN_DAILY;
+      return { day, input: e.input, output: e.output, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, reasoning: e.reasoning, steps: e.steps, total: tokenTotal(e) };
+    });
+
+    return {
+      ok: true,
+      data: {
+        appId: bot?.appId ?? "",
+        reported: periods.all.steps > 0,
+        days: recent,
+        periods,
+        scopes,
+        chats: summaries,
+      },
+    };
+  };
 
   const configGet = async (appId?: string) => {
     // 返回「生效中的配置」（含默认值），保证设置页显示值与实际生效值完全一致——
@@ -856,6 +906,7 @@ export function createAdminService(ctx: AdminServiceContext) {
     ...createScheduleHandlers(deps),
     ...createAiUpdateHandlers(deps),
     "status": () => status(),
+    "stats.tokens": (p) => tokenStats(p),
     "qr.start": () => qrStart(),
     "qr.state": () => qrState(),
     "qr.cancel": () => qrCancel(),

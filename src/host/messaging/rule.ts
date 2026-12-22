@@ -37,7 +37,8 @@ import {
   markSeen,
   recentGroupMessages,
 } from "./state.js";
-import { buildGroupFullPrompt, evaluateGroupMessage } from "../infra/value-filter.js";
+import { buildGroupFullPrompt, evaluateGroupMessage, evaluateGroupMessageWithJudge, type ValueJudge } from "../infra/value-filter.js";
+import type { createGroupValueJudge } from "../infra/value-judge.js";
 import { matchAutoReply } from "./auto-reply.js";
 import { rulesForGroup } from "../infra/auto-replies.js";
 import {
@@ -66,6 +67,8 @@ export interface QqRuleContext {
   quota?: import("../infra/quota.js").QuotaTracker;
   /** AI 群规审核服务（群级开关开启时审消息并按等级禁言）。 */
   moderation?: ModerationService;
+  /** 群消息 AI 价值判断（未提供或失败时回退本地规则）。 */
+  valueJudge?: ReturnType<typeof createGroupValueJudge>;
   logger: Pick<Console, "info" | "warn" | "error">;
   /** webhook 规则 id 构造器（宿主运行时提供）。 */
   WebhookRuleId?: (name: string) => string;
@@ -281,6 +284,21 @@ async function attachmentContextOf(
   ].join("\n");
 }
 
+/** 群消息入站归档去重（@ 孪生事件同 messageId 只记一条）。 */
+const ARCHIVE_DEDUP_TTL_MS = 120_000;
+const archivedInboundIds = new Map<string, number>();
+
+function firstInboundArchive(key: string): boolean {
+  const now = Date.now();
+  if (archivedInboundIds.size > 1024) {
+    for (const [k, at] of archivedInboundIds) if (now - at > ARCHIVE_DEDUP_TTL_MS) archivedInboundIds.delete(k);
+  }
+  const prev = archivedInboundIds.get(key);
+  if (prev !== undefined && now - prev < ARCHIVE_DEDUP_TTL_MS) return false;
+  archivedInboundIds.set(key, now);
+  return true;
+}
+
 /** 敏感词命中：返回命中的词（无则 null）。 */
 function bannedHit(config: BotRuntime["config"], content: string): string | null {
   if (config.bannedWords.length === 0 || !content) return null;
@@ -313,13 +331,6 @@ async function enforceBannedWords(
       );
     }
   }
-  void bot.archiver.append({
-    kind: "inbound",
-    event: eventType,
-    chat: target ? `group:${target.openid}` : "group:?",
-    content: content.slice(0, 500),
-    note: `banned-word:${hit}`,
-  });
   return true;
 }
 
@@ -404,6 +415,7 @@ export function createQqRule({
   memory,
   quota,
   moderation,
+  valueJudge,
   logger,
   WebhookRuleId,
 }: QqRuleContext): WebhookRule<"qq"> {
@@ -438,6 +450,47 @@ export function createQqRule({
       // 之后整条处理链（价值过滤 / 冷却 / 敏感词 / 上下文条数 / Preset / 命令）都读这份。
       const config = configForGroup(bot.config, group);
       const state = bot.state;
+      // 群消息最先归档：审核拦截、全量开关、允许列表都不影响入档。
+      if (eventType === "GROUP_MESSAGE_CREATE" || eventType === "GROUP_AT_MESSAGE_CREATE") {
+        const archiveGroup = target?.scope === "group" ? target.openid : group;
+        const msgId = payload.id ?? "";
+        const dedupKey = `${bot.appId}:${msgId || `${archiveGroup}:${sender}:${content.slice(0, 60)}`}`;
+        if (archiveGroup && payload.__scheduled !== true && firstInboundArchive(dedupKey)) {
+          const hasAttachments = (payload.attachments ?? []).length > 0;
+          void bot.archiver.appendWithMedia({
+            kind: "inbound",
+            event: eventType,
+            chat: `group:${archiveGroup}`,
+            group: archiveGroup,
+            sender,
+            senderName: senderDisplayName(payload),
+            content,
+            ...(msgId ? { messageId: msgId } : {}),
+            ...(hasAttachments
+              ? {
+                  note: `attachments:${(payload.attachments ?? [])
+                    .map((a) => a?.filename || a?.content_type || "?")
+                    .join(",")}`,
+                }
+              : {}),
+          }, payload.attachments, config.archiveMedia, config);
+        }
+      }
+      // AI 价值判断：附带最近群聊记录（排除当前消息）。
+      const judge: ValueJudge | undefined = valueJudge
+        ? (ctx) => valueJudge({
+            appId: bot.appId,
+            group: ctx.group || group,
+            sender: ctx.sender || sender,
+            senderName: senderDisplayName(payload) || sender,
+            content: ctx.content,
+            recent: group
+              ? recentGroupMessages(state, group, 6, 1500)
+                  .filter((m) => !(m.senderId === sender && m.content.trim() === content))
+                  .map((m) => ({ sender: m.senderName || m.senderId, content: m.content }))
+              : [],
+          })
+        : undefined;
       // 阈值 0 = 完全不设限（用户显式选择的语义）：群消息不评分、不走双冷却、
       // 不拦重复/刷屏，收到就回复。阈值 ≥ 1 时两个间隔按设置生效（互不牵连）。
       const noThreshold = config.valueThreshold <= 0;
@@ -568,16 +621,6 @@ export function createQqRule({
         const hasAttachments = (payload.attachments ?? []).length > 0;
         if (!config.groupFullReply || (!content && !hasAttachments) || (payload.author?.bot === true && !config.respondToBots)) return null;
         if (!target || !allowed(config.allowGroups, target.openid) || !allowed(config.allowUsers, sender)) return null;
-        void bot.archiver.appendWithMedia({
-          kind: "inbound",
-          event: eventType,
-          chat: "group:" + target.openid,
-          group: target.openid,
-          sender,
-          senderName: senderDisplayName(payload),
-          content,
-          messageId: payload.id,
-        }, payload.attachments, config.archiveMedia, config);
         // 纯附件消息（无文字）只归档，不进入回复流程，避免对群里每张图都产生回应。
         if (!content) return null;
         // 敏感词：命中即撤回原消息并跳过回复。
@@ -616,8 +659,10 @@ export function createQqRule({
         }
         const isAt = atBotFlag || (!knownSelf && !mentionsOther && AT_TEXT_PATTERN.test(content));
         const verdict = isAt
-          ? { reply: true, score: 10, blockedBy: null as string | null }
-          : evaluateGroupMessage(payload, valueFilter, bot.valueFilterState);
+          ? { reply: true, score: 10, reasons: ["@机器人，直接回复"], blockedBy: null as string | null }
+          : config.valueThreshold > 0 && judge
+            ? await evaluateGroupMessageWithJudge(payload, valueFilter, bot.valueFilterState, judge)
+            : evaluateGroupMessage(payload, valueFilter, bot.valueFilterState);
         if (!verdict.reply) {
           logger.info(
             `[dsh-qqbot] 群消息过滤(${verdict.blockedBy ?? "no"}, score=${verdict.score}): ${content.slice(0, 40)}`,
@@ -679,23 +724,25 @@ export function createQqRule({
       const hourKey = shanghaiHourKey();
       state.hourlyReceived[hourKey] = (state.hourlyReceived[hourKey] ?? 0) + 1;
       // 图片附件：平台的附件地址有实效，落地成本地副本再归档（异步，不阻塞处理）。
-      void bot.archiver.appendWithMedia({
-        kind: "inbound",
-        event: eventType,
-        chat: target.scope + ":" + target.openid,
-        group: eventType === "C2C_MESSAGE_CREATE" ? undefined : target.openid,
-        sender,
-        senderName: senderDisplayName(payload),
-        content,
-        messageId: payload.id,
-        ...(hasAttachments
-          ? {
-              note: `attachments:${(payload.attachments ?? [])
-                .map((a) => a?.filename || a?.content_type || "?")
-                .join(",")}`,
-            }
-          : {}),
-      }, payload.attachments, config.archiveMedia, config);
+      // 群消息已在入口处统一归档，这里只处理单聊。
+      if (target.scope === "c2c") {
+        void bot.archiver.appendWithMedia({
+          kind: "inbound",
+          event: eventType,
+          chat: target.scope + ":" + target.openid,
+          sender,
+          senderName: senderDisplayName(payload),
+          content,
+          messageId: payload.id,
+          ...(hasAttachments
+            ? {
+                note: `attachments:${(payload.attachments ?? [])
+                  .map((a) => a?.filename || a?.content_type || "?")
+                  .join(",")}`,
+              }
+            : {}),
+        }, payload.attachments, config.archiveMedia, config);
+      }
 
       // QQ 重推去重。
       if (!markSeen(state, delivery.deliveryId)) return null;

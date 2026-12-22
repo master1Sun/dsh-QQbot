@@ -11,10 +11,31 @@
 import * as React from "react";
 import { fmt, h, t } from "../i18n/index.js";
 import type { BotInfo, RpcCall } from "../types.js";
-import { val } from "../ui.js";
+import { formatTime, val } from "../ui.js";
 import { useGroupInfos } from "../group-info.js";
 
 type Range = "24h" | "7d" | "30d";
+type TokenPeriod = "day" | "month" | "all";
+
+interface TokenAgg {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+  steps: number;
+  total: number;
+}
+
+interface TokenChatRow {
+  chatKey: string;
+  scope: "group" | "c2c" | "system";
+  day: TokenAgg;
+  month: TokenAgg;
+  all: TokenAgg;
+}
+
+const ZERO_TOKEN_AGG: TokenAgg = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, steps: 0, total: 0 };
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -164,25 +185,52 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number; r
   const { bot, groupCount, rpcCall, appId } = props;
   const counters = bot?.counters ?? { received: 0, sessions: 0, replies: 0, proactive: 0, errors: 0 };
 
-  // 归档消息总数 / 定时任务条数：这两项不在 BotInfo 里，进页面按需拉一次。
+  // 归档统计 / 定时任务 / token 用量：这些数据不在 BotInfo 里，进页面按需拉一次。
   const [archiveTotal, setArchiveTotal] = React.useState(0);
   const [archiveChats, setArchiveChats] = React.useState(0);
-  const [topChats, setTopChats] = React.useState<Array<{ chat: string; scope: "group" | "c2c"; name: string; count: number }>>([]);
+  const [archiveKinds, setArchiveKinds] = React.useState({ inbound: 0, reply: 0, proactive: 0 });
+  const [archiveScopes, setArchiveScopes] = React.useState({ group: 0, c2c: 0 });
+  const [archiveStorageKinds, setArchiveStorageKinds] = React.useState({ messages: 0, images: 0, videos: 0, files: 0 });
+  const [archiveBytes, setArchiveBytes] = React.useState(0);
+  const [archiveFiles, setArchiveFiles] = React.useState(0);
+  const [topChats, setTopChats] = React.useState<Array<{
+    chat: string;
+    scope: "group" | "c2c";
+    name: string;
+    count: number;
+    kinds?: { inbound: number; reply: number; proactive: number };
+    lastAt?: string;
+  }>>([]);
   const [scheduleTotal, setScheduleTotal] = React.useState(0);
   const [scheduleEnabled, setScheduleEnabled] = React.useState(0);
+  // token 用量：结构对齐 stats.tokens 的 data，reported=false 表示模型未上报。
+  const [tokenStats, setTokenStats] = React.useState<{
+    reported: boolean;
+    periods: Record<TokenPeriod, TokenAgg>;
+    scopes: Record<string, Record<TokenPeriod, TokenAgg>>;
+    chats: TokenChatRow[];
+    days: Array<{ day: string; input: number; output: number; total: number }>;
+  } | null>(null);
+  const [tokenPeriod, setTokenPeriod] = React.useState<TokenPeriod>("all");
   React.useEffect(() => {
     let alive = true;
     const payload = appId ? { appId } : {};
     void Promise.allSettled([
       rpcCall("archive.stats", payload),
       rpcCall("schedule.list", payload),
-    ]).then(([archRes, schedRes]) => {
+      rpcCall("stats.tokens", payload),
+    ]).then(([archRes, schedRes, tokenRes]) => {
       if (!alive) return;
       if (archRes.status === "fulfilled" && archRes.value.ok) {
         const v = val(archRes.value) ?? {};
         setArchiveTotal(Number(v.total ?? 0));
         setArchiveChats(Number(v.chats ?? 0));
         setTopChats(Array.isArray(v.topChats) ? v.topChats : []);
+        setArchiveKinds(v.kinds ?? { inbound: 0, reply: 0, proactive: 0 });
+        setArchiveScopes(v.scopes ?? { group: 0, c2c: 0 });
+        setArchiveStorageKinds(v.storageKinds ?? { messages: 0, images: 0, videos: 0, files: 0 });
+        setArchiveBytes(Number(v.bytes ?? 0));
+        setArchiveFiles(Number(v.files ?? 0));
       }
       if (schedRes.status === "fulfilled" && schedRes.value.ok) {
         const v = val(schedRes.value) ?? {};
@@ -190,14 +238,33 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number; r
         setScheduleTotal(list.length);
         setScheduleEnabled(list.filter((e: any) => e?.enabled !== false).length);
       }
+      if (tokenRes.status === "fulfilled" && tokenRes.value.ok) {
+        const v = val(tokenRes.value) ?? {};
+        const periods = (v.periods ?? {}) as Record<TokenPeriod, TokenAgg>;
+        setTokenStats({
+          reported: Boolean(v.reported),
+          periods: {
+            day: periods.day ?? ZERO_TOKEN_AGG,
+            month: periods.month ?? ZERO_TOKEN_AGG,
+            all: periods.all ?? ZERO_TOKEN_AGG,
+          },
+          scopes: (v.scopes ?? {}) as Record<string, Record<TokenPeriod, TokenAgg>>,
+          chats: Array.isArray(v.chats) ? v.chats : [],
+          days: Array.isArray(v.days) ? v.days : [],
+        });
+      }
     });
     return () => { alive = false; };
   }, [rpcCall, appId]);
 
-  // 群活跃排行的群名补齐：topChats 的 chat 是 group:<openid>，走共享群资料缓存。
-  const rankGroupIds = React.useMemo(() =>
-    topChats.filter((c) => c.scope === "group" && c.chat.startsWith("group:")).map((c) => c.chat.slice(6)),
-    [topChats]);
+  // 群名补齐：群活跃排行 + token 用量会话里的群，chat 形如 group:<openid>，走共享群资料缓存。
+  const rankGroupIds = React.useMemo(() => {
+    const ids = topChats.filter((c) => c.scope === "group" && c.chat.startsWith("group:")).map((c) => c.chat.slice(6));
+    const tokenIds = (tokenStats?.chats ?? [])
+      .filter((c) => c.scope === "group" && c.chatKey.startsWith("group:"))
+      .map((c) => c.chatKey.slice(6));
+    return [...new Set([...ids, ...tokenIds])];
+  }, [topChats, tokenStats]);
   const groupInfos = useGroupInfos(rpcCall, appId ?? "", rankGroupIds);
   const rankName = (c: { chat: string; scope: "group" | "c2c"; name: string }): string => {
     if (c.scope === "group" && c.chat.startsWith("group:")) {
@@ -242,23 +309,163 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number; r
       h("span", null, label),
       h("strong", { title: value }, value));
 
-  const card = (title: string, body: any) =>
+  const card = (title: string, body: any, desc?: string) =>
     h("section", { className: "qbot-ovCard" },
-      h("div", { className: "qbot-ovCardHead" }, h("strong", null, title)),
+      h("div", { className: "qbot-ovCardHead" },
+        h("strong", null, title),
+        desc ? h("span", null, desc) : null),
       body);
 
-  /** 群活跃排行：归档统计里的 topChats，群名走共享群资料缓存，缺失回退到 chat 键。 */
+  /** 分段占比条：按各类计数占比铺满，颜色由 data-kind 区分。format 可自定义图例数值（如字节转 MB）。 */
+  const stackedBar = (segments: Array<{ kind: string; label: string; value: number }>, format?: (n: number) => string) => {
+    const total = segments.reduce((s, x) => s + x.value, 0);
+    const show = format ?? ((n: number) => String(n));
+    return h("div", { className: "qbot-ovStack" },
+      total > 0
+        ? segments.map((seg) => seg.value > 0
+            ? h("span", {
+                key: seg.kind,
+                className: "qbot-ovStackSeg",
+                "data-kind": seg.kind,
+                style: { width: `${(seg.value / total) * 100}%` },
+                title: `${seg.label}: ${show(seg.value)} (${Math.round((seg.value / total) * 100)}%)`,
+              })
+            : null)
+        : h("span", { className: "qbot-ovStackEmpty" }),
+      h("div", { className: "qbot-ovStackLegend" },
+        segments.map((seg) => h("span", { key: seg.kind, className: "qbot-ovStackItem" },
+          h("i", { className: "qbot-ovStackDot", "data-kind": seg.kind }),
+          h("em", null, seg.label),
+          h("strong", null, show(seg.value))))));
+  };
+
+  const fmtBytes = (bytes: number): string => {
+    if (bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  /** token 数：万以上用「万 / K」缩写，卡片里更紧凑。 */
+  const fmtTokens = (n: number): string => {
+    const v = Number(n) || 0;
+    if (v >= 10000) return `${(v / 10000).toFixed(1)}万`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+    return String(v);
+  };
+
+  /** 最近活跃的短日期（上海时区 MM-DD），副行展示用。 */
+  const fmtDay = (raw?: string): string => {
+    if (!raw) return "—";
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return "—";
+    return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit" }).format(d);
+  };
+
+  /** 群活跃排行：按累计归档消息数排序，展示三类拆分与最近活跃；群名走共享群资料缓存。 */
   const rankCard = card(t("ov.rankTitle"),
     topChats.length
       ? h("ol", { className: "qbot-ovRank" },
-          topChats.map((c, i) =>
-            h("li", { className: "qbot-ovRankRow", key: c.chat },
-              h("span", { className: "qbot-ovRankNo" }, String(i + 1)),
-              h("span", { className: "qbot-ovRankName", title: c.chat }, rankName(c)),
-              h("span", { className: "qbot-ovRankTag" },
-                c.scope === "group" ? t("ov.scopeGroup") : t("ov.scopeDm")),
-              h("strong", { className: "qbot-ovRankCount" }, String(c.count)))))
-      : h("div", { className: "qbot-ovEmpty" }, t("ov.empty")));
+          topChats.map((c, i) => {
+            const k = c.kinds ?? { inbound: 0, reply: 0, proactive: 0 };
+            return h("li", { className: "qbot-ovRankRow", key: c.chat },
+              h("div", { className: "qbot-ovRankMain" },
+                h("span", { className: "qbot-ovRankNo" }, String(i + 1)),
+                h("span", { className: "qbot-ovRankName", title: c.chat }, rankName(c)),
+                h("span", { className: "qbot-ovRankTag" },
+                  c.scope === "group" ? t("ov.scopeGroup") : t("ov.scopeDm")),
+                h("strong", { className: "qbot-ovRankCount" }, fmt("ov.rankMsgs", String(c.count)))),
+              h("div", { className: "qbot-ovRankMeta", title: c.lastAt ? formatTime(c.lastAt) : "" },
+                fmt("ov.rankBreakdown", String(k.inbound), String(k.reply), String(k.proactive), fmtDay(c.lastAt))));
+          }))
+      : h("div", { className: "qbot-ovEmpty" }, t("ov.empty")),
+    t("ov.rankDesc"));
+
+  /** token 用量卡：时段切换 + 类型细分 + 群/私聊/系统拆分 + 会话明细。 */
+  const tokenCard = (() => {
+    const ts = tokenStats;
+    if (!ts) {
+      return card(t("ov.tokenTitle"),
+        h("div", { className: "qbot-ovEmpty" }, t("ov.tokenNotReady")), t("ov.tokenDesc"));
+    }
+    if (!ts.reported) {
+      return card(t("ov.tokenTitle"),
+        h("div", { className: "qbot-ovEmpty" }, t("ov.tokenUnreported")), t("ov.tokenDesc"));
+    }
+    const agg = ts.periods[tokenPeriod] ?? ZERO_TOKEN_AGG;
+    const scopeAgg = (scope: string) => ts.scopes[scope]?.[tokenPeriod] ?? ZERO_TOKEN_AGG;
+    const group = scopeAgg("group");
+    const c2c = scopeAgg("c2c");
+    const system = scopeAgg("system");
+
+    const chatName = (c: TokenChatRow): string => {
+      if (c.scope === "group" && c.chatKey.startsWith("group:")) {
+        return groupInfos[c.chatKey.slice(6)]?.group_name || c.chatKey || t("ov.unknownChat");
+      }
+      if (c.scope === "c2c") return c.chatKey.replace(/^c2c:/, "") || t("ov.unknownChat");
+      if (c.chatKey === "system:schedule") return t("ov.tokenSysSchedule");
+      if (c.chatKey === "system:legacy") return t("ov.tokenSysLegacy");
+      return c.chatKey || t("ov.unknownChat");
+    };
+    const scopeLabel = (scope: TokenChatRow["scope"]) =>
+      scope === "group" ? t("ov.scopeGroup") : scope === "c2c" ? t("ov.scopeDm") : t("ov.tokenSysLabel");
+
+    const periods: Array<{ id: TokenPeriod; key: string }> = [
+      { id: "day", key: "ov.tokenPeriodDay" },
+      { id: "month", key: "ov.tokenPeriodMonth" },
+      { id: "all", key: "ov.tokenPeriodAll" },
+    ];
+
+    const body = h("div", { className: "qbot-ovToken" },
+      h("div", { className: "qbot-ovRange qbot-ovTokenRange", role: "group", "aria-label": t("ov.tokenTitle") },
+        periods.map((p) => h("button", {
+          key: p.id,
+          type: "button",
+          className: `qbot-ovRangeBtn${tokenPeriod === p.id ? " is-active" : ""}`,
+          "aria-pressed": tokenPeriod === p.id,
+          onClick: () => setTokenPeriod(p.id),
+        }, t(p.key)))),
+
+      h("div", { className: "qbot-ovTokenFacts" },
+        fact(t("ov.tokenTotal"), fmtTokens(agg.total)),
+        fact(t("ov.tokenInput"), fmtTokens(agg.input)),
+        fact(t("ov.tokenOutput"), fmtTokens(agg.output)),
+        fact(t("ov.tokenCacheRead"), fmtTokens(agg.cacheRead)),
+        fact(t("ov.tokenCacheWrite"), fmtTokens(agg.cacheWrite)),
+        fact(t("ov.tokenReasoning"), fmtTokens(agg.reasoning)),
+        fact(t("ov.tokenCalls"), String(agg.steps))),
+
+      h("div", { className: "qbot-ovStackBlock" },
+        h("span", { className: "qbot-ovStackTitle" }, t("ov.tokenByType")),
+        stackedBar([
+          { kind: "group", label: t("ov.tokenInput"), value: agg.input },
+          { kind: "dm", label: t("ov.tokenOutput"), value: agg.output },
+        ])),
+
+      h("div", { className: "qbot-ovStackBlock" },
+        h("span", { className: "qbot-ovStackTitle" }, t("ov.tokenByScope")),
+        stackedBar([
+          { kind: "group", label: t("ov.scopeGroup"), value: group.total },
+          { kind: "dm", label: t("ov.scopeDm"), value: c2c.total },
+          { kind: "proactive", label: t("ov.tokenSysLabel"), value: system.total },
+        ])),
+
+      ts.chats.length
+        ? h("ol", { className: "qbot-ovTokenChats" },
+            ts.chats.map((c) => {
+              const a = c[tokenPeriod] ?? ZERO_TOKEN_AGG;
+              return h("li", { className: "qbot-ovTokenChat", key: c.chatKey },
+                h("span", { className: "qbot-ovTokenChatName", title: c.chatKey }, chatName(c)),
+                h("span", { className: "qbot-ovRankTag" }, scopeLabel(c.scope)),
+                h("span", {
+                  className: "qbot-ovTokenChatVal",
+                  title: `${t("ov.tokenInput")} ${a.input} · ${t("ov.tokenOutput")} ${a.output} · ${t("ov.tokenCacheRead")} ${a.cacheRead} · ${t("ov.tokenCacheWrite")} ${a.cacheWrite} · ${t("ov.tokenReasoning")} ${a.reasoning}`,
+                }, fmtTokens(a.total)));
+            }))
+        : h("div", { className: "qbot-ovEmpty" }, t("ov.tokenEmpty")));
+
+    return card(t("ov.tokenTitle"), body, t("ov.tokenDesc"));
+  })();
 
   const wsState = String(bot?.ws?.state ?? "idle");
   const wsLabel = ({
@@ -287,6 +494,36 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number; r
   const onOffText = (v: boolean) => t(v ? "ov.enabled" : "ov.disabled");
   const fullReplyText = onOffText(Boolean(config.groupFullReply ?? true));
   const respondBotsText = onOffText(Boolean(config.respondToBots ?? false));
+
+  // 消息构成卡片：上半消息收发占比（收发类型 + 群私来源），下半磁盘占用占比 + 各类大小。
+  const sk = archiveStorageKinds;
+  const composeCard = card(t("ov.composeTitle"),
+    h("div", { className: "qbot-ovCompose" },
+      h("div", { className: "qbot-ovStackBlock" },
+        h("span", { className: "qbot-ovStackTitle" }, t("ov.composeByKind")),
+        stackedBar([
+          { kind: "inbound", label: t("ov.kindInbound"), value: archiveKinds.inbound },
+          { kind: "reply", label: t("ov.kindReply"), value: archiveKinds.reply },
+          { kind: "proactive", label: t("ov.kindProactive"), value: archiveKinds.proactive },
+        ])),
+      h("div", { className: "qbot-ovStackBlock" },
+        h("span", { className: "qbot-ovStackTitle" }, t("ov.composeByScope")),
+        stackedBar([
+          { kind: "group", label: t("ov.scopeGroupMsgs"), value: archiveScopes.group },
+          { kind: "dm", label: t("ov.scopeDmMsgs"), value: archiveScopes.c2c },
+        ])),
+      h("div", { className: "qbot-ovStackBlock" },
+        h("span", { className: "qbot-ovStackTitle" }, t("ov.composeByStorage")),
+        stackedBar([
+          { kind: "inbound", label: t("ov.storageMessages"), value: sk.messages },
+          { kind: "reply", label: t("ov.storageImages"), value: sk.images },
+          { kind: "dm", label: t("ov.storageVideos"), value: sk.videos },
+          { kind: "proactive", label: t("ov.storageFiles"), value: sk.files },
+        ], fmtBytes)),
+      h("div", { className: "qbot-ovCardFacts" },
+        fact(t("ov.archiveBytes"), fmtBytes(archiveBytes)),
+        fact(t("ov.archiveFiles"), String(archiveFiles)))),
+    t("ov.composeDesc"));
 
   return h("div", { className: "qbot-ovPane" },
     h("div", { className: "qbot-consoleMetricGrid qbot-ovMetricGrid" },
@@ -343,6 +580,9 @@ export function OverviewPane(props: { bot: BotInfo | null; groupCount: number; r
           fact(t("feature.bannedWords"), banned > 0 ? fmt("ov.bannedCount", String(banned)) : t("ov.none")),
           fact(t("group.title"), overrides > 0 ? fmt("ov.overrideCount", String(overrides)) : t("ov.none")),
           fact(t("policy.fullGroupReply"), fullReplyText),
-          fact(t("policy.respondBots"), respondBotsText))),
-      rankCard));
+          fact(t("policy.respondBots"), respondBotsText)))),
+    h("div", { className: "qbot-ovCards" },
+      composeCard,
+      rankCard),
+    h("div", { className: "qbot-ovTokenRow" }, tokenCard));
 }

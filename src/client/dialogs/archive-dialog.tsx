@@ -637,7 +637,6 @@ export function ArchiveDialog(props: {
       h("div", { className: "qbot-modalHead qbot-archHead" },
         h("div", { className: "qbot-archHeadMain" },
           h("div", { className: "qbot-archHeadTitle" },
-            h("span", { className: "qbot-archHeadIcon", "aria-hidden": "true" }, "▤"),
             h("strong", null, t("archive.tab")),
             h("div", { className: "qbot-archHeadStats" },
               h("span", null, fmt("archive.statChats", String(chats.length))),
@@ -669,7 +668,6 @@ export function ArchiveDialog(props: {
                   c2cList.length > 0
                     ? h("div", { className: "qbot-convSection" },
                         h("div", { className: "qbot-convSectionTitle" },
-                          h("span", { className: "qbot-convSectionIcon", "aria-hidden": "true" }, "◎"),
                           h("span", null, t("archive.people")),
                           h("span", { className: "qbot-convSectionCount" }, String(c2cList.length))),
                         c2cList.map((c) => renderConvGroup(c, active, expanded, monthsExpanded, selectChat, toggleGroup, toggleMonthsExpand, groupInfoMap, profiles)))
@@ -677,7 +675,6 @@ export function ArchiveDialog(props: {
                   groupList.length > 0
                     ? h("div", { className: "qbot-convSection" },
                         h("div", { className: "qbot-convSectionTitle" },
-                          h("span", { className: "qbot-convSectionIcon", "aria-hidden": "true" }, "▦"),
                           h("span", null, t("archive.groups")),
                           h("span", { className: "qbot-convSectionCount" }, String(groupList.length))),
                         groupList.map((c) => renderConvGroup(c, active, expanded, monthsExpanded, selectChat, toggleGroup, toggleMonthsExpand, groupInfoMap, profiles)))
@@ -909,15 +906,14 @@ function renderConvGroup(
         type: "button", className: "qbot-convGroupHead",
         onClick: () => toggleGroup(key),
         "aria-expanded": isOpen,
-        title: title,
       },
         personAvatar
           ? h("img", { className: "qbot-avatarImg qbot-convAvatarImg", src: personAvatar, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
           : h(Avatar, { kind: c.scope === "group" ? "group" : "person", size: 34 }),
         h("span", { className: "qbot-convGroupName" }, title),
         memberNum && memberNum > 0
-          ? h("span", { className: "qbot-convGroupMembers", title: fmt("archive.groupMemberNum", String(memberNum)) }, fmt("archive.groupMembersShort", String(memberNum))) : null,
-        h("span", { className: "qbot-convGroupCount", title: t("archive.monthCountTotal") }, `${c.count}`),
+          ? h("span", { className: "qbot-convGroupMembers" }, fmt("archive.groupMembersShort", String(memberNum))) : null,
+        h("span", { className: "qbot-convGroupCount" }, `${c.count}`),
         h("svg", { className: "qbot-chevron", width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
           h("path", { d: "M9 6l6 6-6 6" })))),
     isOpen
@@ -930,14 +926,13 @@ function renderConvGroup(
                     type: "button", key: m.month,
                     className: `qbot-convMonth${isActive ? " is-active" : ""}`,
                     onClick: () => void selectChat({ scope: c.scope, openid: c.openid, key, title, month: m.month }),
-                    title: fmtMonth(m.month),
                   },
                     personAvatar
                       ? h("img", { className: "qbot-avatarImg qbot-convMonthAvatarImg", src: personAvatar, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
                       : miniAvatar(c.scope === "group" ? "group" : "person"),
                     h("span", { className: "qbot-convMonthMeta" },
                       h("span", { className: "qbot-convMonthName" }, fmtMonth(m.month)),
-                      h("span", { className: "qbot-convMonthSub", title: m.lastContent || title }, m.lastContent || title)),
+                      h("span", { className: "qbot-convMonthSub" }, m.lastContent || title)),
                     h("span", { className: "qbot-convMonthCount" }, `${m.count}`));
                 }),
                 collapsible

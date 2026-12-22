@@ -1617,15 +1617,51 @@ select.qbot-input { cursor: pointer; font-family: inherit; }
 .qbot-ovCardHead strong { color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; font-weight: 700; }
 .qbot-ovCardFacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px 16px; }
 .qbot-ovHint { margin: 0; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; line-height: 1.6; }
-/* 群活跃排行：序号 + 名称（可省略）+ 范围标签 + 计数 */
-.qbot-ovRank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.qbot-ovRankRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* 群活跃排行：主行（序号 + 名称 + 范围标签 + 计数）+ 副行（三类拆分 + 最近活跃） */
+.qbot-ovRank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.qbot-ovRankRow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.qbot-ovRankMain { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .qbot-ovRankNo { flex: none; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--dsw-alias-bg-l2, #f2f3f5); color: var(--dsw-alias-label-secondary, #646a73); font-size: 11px; font-weight: 700; }
 .qbot-ovRankRow:first-child .qbot-ovRankNo { background: var(--qbot-blue, #3370ff); color: #fff; }
 .qbot-ovRankName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; }
 .qbot-ovRankTag { flex: none; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; }
 .qbot-ovRankCount { flex: none; color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; font-variant-numeric: tabular-nums; }
+.qbot-ovRankMeta { padding-left: 28px; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .qbot-ovEmpty { padding: 8px 0; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 12px; }
+.qbot-ovCardHead { align-items: baseline; gap: 8px; }
+.qbot-ovCardHead span { color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; font-weight: 400; }
+.qbot-ovCompose { display: flex; flex-direction: column; gap: 12px; }
+.qbot-ovStackBlock { display: flex; flex-direction: column; gap: 6px; }
+.qbot-ovStackTitle { color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; }
+.qbot-ovStack { display: flex; flex-direction: column; gap: 8px; }
+.qbot-ovStack > .qbot-ovStackSeg { display: block; height: 8px; border-radius: 4px; }
+.qbot-ovStackSeg[data-kind="inbound"] { background: var(--qbot-blue, #3370ff); }
+.qbot-ovStackSeg[data-kind="reply"] { background: var(--q-ok, #20a162); }
+.qbot-ovStackSeg[data-kind="proactive"] { background: var(--q-warn, #d99000); }
+.qbot-ovStackSeg[data-kind="group"] { background: var(--qbot-blue, #3370ff); }
+.qbot-ovStackSeg[data-kind="dm"] { background: #8b7cf6; }
+.qbot-ovStackEmpty { display: block; height: 8px; border-radius: 4px; background: var(--dsw-alias-bg-l2, #f2f3f5); }
+.qbot-ovStackLegend { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.qbot-ovStackItem { display: inline-flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-secondary, #646a73); font-size: 11px; }
+.qbot-ovStackItem em { font-style: normal; }
+.qbot-ovStackItem strong { color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; font-variant-numeric: tabular-nums; }
+.qbot-ovStackDot { width: 8px; height: 8px; border-radius: 2px; background: var(--qbot-blue, #3370ff); }
+.qbot-ovStackDot[data-kind="reply"] { background: var(--q-ok, #20a162); }
+.qbot-ovStackDot[data-kind="proactive"] { background: var(--q-warn, #d99000); }
+.qbot-ovStackDot[data-kind="dm"] { background: #8b7cf6; }
+.qbot-ovMonths { display: flex; flex-wrap: wrap; gap: 6px; }
+.qbot-ovMonth { display: inline-flex; align-items: baseline; gap: 4px; padding: 3px 8px; border-radius: 6px; background: var(--dsw-alias-bg-l2, #f2f3f5); }
+.qbot-ovMonth em { color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; font-style: normal; }
+.qbot-ovMonth strong { color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* Token 用量：时段切换 + 类型/范围细分 + 会话明细（整行展示） */
+.qbot-ovTokenRow { min-width: 0; }
+.qbot-ovToken { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.qbot-ovTokenRange { align-self: flex-start; }
+.qbot-ovTokenFacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px 16px; }
+.qbot-ovTokenChats { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.qbot-ovTokenChat { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.qbot-ovTokenChatName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary, #1f2329); font-size: 12px; }
+.qbot-ovTokenChatVal { flex: none; color: var(--dsw-alias-label-primary, #1f2329); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 /* 记忆管理：左会话列表 + 右条目详情 */
 /* 高度占满：外壳 flex 吃掉右栏剩余高度（与归档 embedShell 同款），内层两栏随高拉伸、各自内滚。
    不写死像素高度——宿主给高度就撑满，宿主不给时 mainBody 自带 max-height 兜底。 */

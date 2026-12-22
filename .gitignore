@@ -12,3 +12,4 @@ scripts/tmp/
 releases/
 # 生成物：类型声明由 build:types 产出，不入仓
 types/
+/.workbuddy-ai
