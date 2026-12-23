@@ -1,6 +1,6 @@
 {
   "name": "@sunjuntao/dsh-qqbot",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "description": "Connect the official QQ bot to a local DeepSeek Harness.",
   "type": "module",
   "main": "./lib/index.js",
@@ -31,7 +31,8 @@
     "lib",
     "plugins",
     "locale",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "用户手册.md"
   ],
   "keywords": [
     "dsh",
@@ -80,15 +81,27 @@
     "build:cli": "node scripts/build/build-cli.mjs",
     "build:types": "tsc --emitDeclarationOnly --declaration --rootDir src --outDir types --skipLibCheck",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/test/run.mjs",
+    "lint": "npm run typecheck",
     "audit:design": "node scripts/dev/audit-design.mjs",
     "sync": "node scripts/deploy/sync-to-profile.mjs",
     "deploy": "npm run build && npm run sync",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm run build:cli && npm run build:types"
   },
+  "packageManager": "npm@10.9.9",
   "engines": {
     "node": ">=22.19"
   },
   "dependencies": {
+    "@sunjuntao/dsh-qqbot-archive": "file:./plugins/archive",
+    "@sunjuntao/dsh-qqbot-group": "file:./plugins/group",
+    "@sunjuntao/dsh-qqbot-guild": "file:./plugins/guild",
+    "@sunjuntao/dsh-qqbot-manifest": "file:./plugins/manifest",
+    "@sunjuntao/dsh-qqbot-memory": "file:./plugins/memory",
+    "@sunjuntao/dsh-qqbot-schedule": "file:./plugins/schedule",
+    "@sunjuntao/dsh-qqbot-stats": "file:./plugins/stats",
+    "@sunjuntao/dsh-qqbot-whale": "file:./plugins/whale",
     "@tencent-connect/qqbot-connector": "^1.2.0",
     "@tencent-connect/qqbot-nodejs": "^1.0.4",
     "js-yaml": "^5.4.1",

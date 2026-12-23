@@ -29,10 +29,16 @@ export interface OutboxItem {
 export class Outbox {
   #items: OutboxItem[] = [];
   #loaded = false;
+  #flushing: Promise<{ sent: number; dropped: number }> | null = null;
   readonly #logger: Pick<Console, "warn" | "error">;
+  readonly #onDrop?: (items: OutboxItem[], lastError: string) => void;
 
-  constructor(logger: Pick<Console, "warn" | "error">) {
+  constructor(
+    logger: Pick<Console, "warn" | "error">,
+    onDrop?: (items: OutboxItem[], lastError: string) => void,
+  ) {
     this.#logger = logger;
+    this.#onDrop = onDrop;
   }
 
   async load(): Promise<OutboxItem[]> {
@@ -78,6 +84,15 @@ export class Outbox {
    * 发送成功或超过重试上限的条目移出队列。
    */
   async flush(sender: (item: OutboxItem) => Promise<void>): Promise<{ sent: number; dropped: number }> {
+    // 重入互斥：上一轮 flush 尚未结束时直接复用同一 Promise，杜绝快照叠加重发与配额双扣。
+    if (this.#flushing) return this.#flushing;
+    this.#flushing = this.#flushOnce(sender).finally(() => {
+      this.#flushing = null;
+    });
+    return this.#flushing;
+  }
+
+  async #flushOnce(sender: (item: OutboxItem) => Promise<void>): Promise<{ sent: number; dropped: number }> {
     await this.load();
     if (this.#items.length === 0) return { sent: 0, dropped: 0 };
     const pending = [...this.#items];
@@ -94,7 +109,10 @@ export class Outbox {
         if (item.attempts >= MAX_ATTEMPTS) {
           this.#items = this.#items.filter((i) => i.id !== item.id);
           dropped += 1;
-          this.#logger.warn(`[dsh-qqbot] 出箱条目重试 ${item.attempts} 次仍失败，已丢弃: ${item.lastError}`);
+          this.#logger.error(`[dsh-qqbot] 出箱条目重试 ${item.attempts} 次仍失败，已丢弃: ${item.lastError}`);
+          try {
+            this.#onDrop?.([item], item.lastError);
+          } catch { /* 告警回调异常不影响队列清理 */ }
         }
       }
     }

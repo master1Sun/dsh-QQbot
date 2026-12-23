@@ -146,7 +146,8 @@ let coreSettled = false;
 /** core 条目启动完成后调用，唤醒所有等待中的功能条目。 */
 export function publishCore(core: QqbotCore | null): void {
   coreInstance = core;
-  coreSettled = true;
+  // 传 null 表示 core 卸载（热重启中）：复位 settled，允许后续功能块重新等待新 core。
+  coreSettled = core !== null;
   const waiters = coreWaiters;
   coreWaiters = [];
   for (const resolve of waiters) resolve(core);

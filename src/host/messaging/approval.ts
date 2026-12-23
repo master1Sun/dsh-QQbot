@@ -7,13 +7,15 @@
  *   - 按钮 action.type=1（Callback）：点击后平台推 INTERACTION_CREATE，
  *     data.resolved.button_data = `qqbot-approval:<id>:allow|deny`；
  *   - group_id 相同 → 点一个后其余变灰（二选一语义）；click_limit=1 每人只能点一次；
- *   - permission.type=2 → 所有群成员可点（管理员约束由调用方自行评估）；
+ *   - permission.type=1 → 仅群主/管理员可点；且宿主侧还会校验点击者是否为发起人/权限管理员；
  *   - 收到回调先 acknowledgeInteraction（平台要求的数秒内 ACK），再唤醒等待中的工具；
  *   - 超时未点击 → 决议为 timeout（等同拒绝），工具带着明确结论返回给模型。
  *
  * 会话键匹配：回调里的 chat（c2c: openid / group: group_openid）必须与请求时一致，
  * 防止别的聊天点到了别处的审批按钮。
  */
+
+import { tr, type ReplyLocale } from "../../shared/reply-i18n.js";
 
 /** INTERACTION_CREATE 事件体（SDK InteractionEvent 的结构化子集）。 */
 export interface ApprovalInteractionEvent {
@@ -68,8 +70,20 @@ interface PendingApproval {
   chatKey: string;
   target: { scope: "c2c" | "group"; openid: string };
   title: string;
+  /** 发起人 openid：未配置白名单时只有本人可点击。 */
+  requester: string;
+  /** 额外允许点击的 openid 白名单（permissionAdmins，含 "*" 表示全部）。 */
+  allowedOpenids: string[];
+  locale: ReplyLocale;
   timer: ReturnType<typeof setTimeout>;
   resolve: (decision: ApprovalDecision) => void;
+}
+
+function isAllowedClicker(pending: PendingApproval, clicker: string): boolean {
+  if (!clicker) return false;
+  if (pending.allowedOpenids.includes("*")) return true;
+  if (pending.allowedOpenids.includes(clicker)) return true;
+  return pending.requester !== "" && clicker === pending.requester;
 }
 
 const BUTTON_DATA_PREFIX = "qqbot-approval:";
@@ -80,22 +94,23 @@ const MAX_TIMEOUT_SECONDS = 600;
 const MAX_PENDING = 8;
 
 /** 审批消息正文（Markdown 代码块展示操作说明，便于用户看清要批准什么）。 */
-function approvalText(title: string, description: string, timeoutSeconds: number): string {
-  const lines = ["**🔐 操作审批**", ""];
-  if (title) lines.push(`操作：${title.slice(0, 200)}`);
-  if (description) lines.push(`说明：${description.slice(0, 400)}`);
-  lines.push("", `点击按钮即生效；${timeoutSeconds} 秒内未点击视为拒绝。`);
-  return lines.filter((l) => l !== undefined).join("\n");
+function approvalText(title: string, description: string, timeoutSeconds: number, locale: ReplyLocale = "zh"): string {
+  const t = (key: string, ...args: Array<string | number>) => tr(locale, key, ...args);
+  const lines = [t("approval.title"), ""];
+  if (title) lines.push(t("approval.action", title.slice(0, 200)));
+  if (description) lines.push(t("approval.desc", description.slice(0, 400)));
+  lines.push("", t("approval.footer", timeoutSeconds));
+  return lines.join("\n");
 }
 
 /** InlineKeyboard：两键一行（允许主样式 1 / 拒绝次样式 0），group_id 相同互斥置灰。 */
-function approvalKeyboard(approvalId: string): {
+function approvalKeyboard(approvalId: string, locale: ReplyLocale = "zh"): {
   content: { rows: Array<{ buttons: Array<Record<string, unknown>> }> };
 } {
   const makeBtn = (id: string, label: string, visitedLabel: string, data: string, style: 0 | 1) => ({
     id,
     render_data: { label, visited_label: visitedLabel, style },
-    action: { type: 1, data, permission: { type: 2 }, click_limit: 1 },
+    action: { type: 1, data, permission: { type: 1 }, click_limit: 1 },
     group_id: "qqbot-approval",
   });
   return {
@@ -103,8 +118,8 @@ function approvalKeyboard(approvalId: string): {
       rows: [
         {
           buttons: [
-            makeBtn("allow", "✅ 允许", "已允许", `${BUTTON_DATA_PREFIX}${approvalId}:allow`, 1),
-            makeBtn("deny", "❌ 拒绝", "已拒绝", `${BUTTON_DATA_PREFIX}${approvalId}:deny`, 0),
+            makeBtn("allow", tr(locale, "approval.allow"), tr(locale, "approval.allowed"), `${BUTTON_DATA_PREFIX}${approvalId}:allow`, 1),
+            makeBtn("deny", tr(locale, "approval.deny"), tr(locale, "approval.denied"), `${BUTTON_DATA_PREFIX}${approvalId}:deny`, 0),
           ],
         },
       ],
@@ -119,17 +134,31 @@ export interface ApprovalClient {
     content: string,
     opts?: Record<string, unknown>,
   ) => Promise<string | undefined>;
+  sendText?: (
+    target: { scope: "c2c" | "group"; openid: string },
+    content: string,
+    opts?: Record<string, unknown>,
+  ) => Promise<string | undefined>;
   acknowledgeInteraction: (interactionId: string, prompt?: string) => Promise<void>;
+}
+
+/** 审批消息主动配额与计数钩子（由 BotRuntime 注入，避免绕过每日配额）。 */
+export interface ApprovalQuotaHooks {
+  consume: () => Promise<boolean>;
+  refund: () => Promise<void>;
+  onSent: () => void;
 }
 
 export class ApprovalManager {
   readonly #pending = new Map<string, PendingApproval>();
   readonly #client: ApprovalClient;
   readonly #logger: Pick<Console, "info" | "warn">;
+  readonly #quotaHooks?: ApprovalQuotaHooks;
 
-  constructor(client: ApprovalClient, logger: Pick<Console, "info" | "warn">) {
+  constructor(client: ApprovalClient, logger: Pick<Console, "info" | "warn">, quotaHooks?: ApprovalQuotaHooks) {
     this.#client = client;
     this.#logger = logger;
+    this.#quotaHooks = quotaHooks;
   }
 
   /** 当前等待中的审批数量（调试/观测）。 */
@@ -139,11 +168,22 @@ export class ApprovalManager {
 
   /**
    * 发送审批按钮消息并等待用户点击。解析为 allow / deny / timeout；
-   * 消息发送失败直接抛错（工具返回错误，模型不会误以为已获批）。
+   * 配额不足抛错；消息发送失败退额并按 deny 结束，避免模型误以为已获批。
    */
   async request(
     target: { scope: "c2c" | "group"; openid: string },
-    { title, description, timeoutSeconds }: { title: string; description?: string; timeoutSeconds?: number },
+    {
+      title, description, timeoutSeconds, requester = "", allowedOpenids = [], locale = "zh",
+    }: {
+      title: string;
+      description?: string;
+      timeoutSeconds?: number;
+      /** 发起人 openid：未给白名单时仅本人可点。 */
+      requester?: string;
+      /** 额外允许点击的白名单（permissionAdmins）。 */
+      allowedOpenids?: string[];
+      locale?: ReplyLocale;
+    },
   ): Promise<ApprovalDecision> {
     if (this.#pending.size >= MAX_PENDING) {
       throw new Error(`已有 ${MAX_PENDING} 个审批等待处理，请先等用户点击或超时后再发起新审批`);
@@ -151,36 +191,79 @@ export class ApprovalManager {
     const seconds = Math.min(MAX_TIMEOUT_SECONDS, Math.max(10, Math.round(timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS)));
     const approvalId = `a${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`.slice(0, 12);
     const chatKey = `${target.scope}:${target.openid}`;
-    const content = approvalText(title, description ?? "", seconds);
-    // 审批消息没有 msg_id 可挂：走主动消息通道（消耗配额，由调用方工具提示模型节制）。
-    await this.#client.sendMarkdown(target, content, { keyboard: approvalKeyboard(approvalId) });
-    this.#logger.info(`[dsh-qqbot] 审批请求已发送 ${approvalId} → ${chatKey}（${seconds}s）`);
+    const content = approvalText(title, description ?? "", seconds, locale);
+    if (this.#quotaHooks && !(await this.#quotaHooks.consume())) {
+      throw new Error("主动消息配额不足，无法发送审批消息");
+    }
+    // 先挂起超时与登记 pending，再发送消息：发送挂起同样受超时兜底，且回调不会早于登记到达。
     return await new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
         this.#pending.delete(approvalId);
+        if (this.#client.sendText) {
+          void (async () => {
+            const q = this.#quotaHooks;
+            if (q && !(await q.consume())) return;
+            try {
+              await this.#client.sendText!(target, tr(locale, "approval.timeoutNotice", seconds));
+              q?.onSent();
+            } catch (error) {
+              if (q) await q.refund();
+              this.#logger.warn("[dsh-qqbot] 审批超时回执发送失败:", error);
+            }
+          })();
+        }
         resolve("timeout");
       }, seconds * 1000);
       timer.unref?.();
-      this.#pending.set(approvalId, { chatKey, target, title, timer, resolve });
+      this.#pending.set(approvalId, {
+        chatKey, target, title, timer, resolve,
+        requester, allowedOpenids: [...allowedOpenids], locale,
+      });
+      this.#client.sendMarkdown(target, content, { keyboard: approvalKeyboard(approvalId, locale) })
+        .then(() => {
+          this.#quotaHooks?.onSent();
+          this.#logger.info(`[dsh-qqbot] 审批请求已发送 ${approvalId} → ${chatKey}（${seconds}s）`);
+        })
+        .catch((error: unknown) => {
+          if (this.#quotaHooks) void this.#quotaHooks.refund();
+          const entry = this.#pending.get(approvalId);
+          if (!entry) return;
+          clearTimeout(entry.timer);
+          this.#pending.delete(approvalId);
+          entry.resolve("deny");
+          this.#logger.warn(`[dsh-qqbot] 审批消息发送失败 ${approvalId}，按拒绝处理:`, error);
+        });
     });
   }
 
   /**
-   * 处理 INTERACTION_CREATE 事件：命中本管理器的待决审批时回 ACK 并唤醒等待方。
-   * 返回 true 表示事件已消费（index.ts 不再记未处理告警）。
+   * 处理 INTERACTION_CREATE 事件：先校验会话归属与点击者身份，只有授权点击才消费待决审批。
    */
   async handleInteraction(event: ApprovalInteractionEvent): Promise<boolean> {
     const buttonData = event.data?.resolved?.button_data ?? "";
     if (!buttonData.startsWith(BUTTON_DATA_PREFIX)) return false;
     const [, approvalId = "", decisionRaw = ""] = buttonData.split(":");
     const pending = approvalId ? this.#pending.get(approvalId) : undefined;
-    // ACK 无论如何都回（哪怕审批已超时/不存在）——按钮不能一直转圈。
     const clicker = event.group_member_openid || event.user_openid || "";
-    const feedback = decisionRaw === "allow"
-      ? "✅ 已允许"
-      : decisionRaw === "deny"
-        ? "❌ 已拒绝"
-        : "⚠️ 审批已过期";
+    const group = event.group_openid ?? "";
+    const eventChatKey = group ? `group:${group}` : `c2c:${event.user_openid ?? ""}`;
+
+    let feedback = tr(pending?.locale ?? "zh", "approval.fbExpired");
+    if (pending) {
+      if (eventChatKey !== pending.chatKey) {
+        this.#logger.warn(
+          `[dsh-qqbot] 审批 ${approvalId} 回调聊天不匹配（${eventChatKey} ≠ ${pending.chatKey}），已忽略`,
+        );
+        feedback = tr(pending.locale, "approval.fbForbidden");
+      } else if (!isAllowedClicker(pending, clicker)) {
+        this.#logger.warn(`[dsh-qqbot] 审批 ${approvalId} 点击者非发起人/白名单（${clicker.slice(-6)}），已忽略`);
+        feedback = tr(pending.locale, "approval.fbForbidden");
+      } else if (decisionRaw === "allow") {
+        feedback = tr(pending.locale, "approval.fbAllow");
+      } else if (decisionRaw === "deny") {
+        feedback = tr(pending.locale, "approval.fbDeny");
+      }
+    }
     try {
       await this.#client.acknowledgeInteraction(event.id, feedback);
     } catch (error) {
@@ -190,16 +273,9 @@ export class ApprovalManager {
       this.#logger.info(`[dsh-qqbot] 审批回调 ${approvalId} 不存在或已超时（点击者 ${clicker.slice(-6)}）`);
       return true;
     }
-    const group = event.group_openid ?? "";
-    const eventChatKey = group ? `group:${group}` : `c2c:${event.user_openid ?? ""}`;
+    if (eventChatKey !== pending.chatKey || !isAllowedClicker(pending, clicker)) return true;
     clearTimeout(pending.timer);
     this.#pending.delete(approvalId);
-    if (eventChatKey !== pending.chatKey) {
-      this.#logger.warn(
-        `[dsh-qqbot] 审批 ${approvalId} 回调聊天不匹配（${eventChatKey} ≠ ${pending.chatKey}），已忽略`,
-      );
-      return true;
-    }
     this.#logger.info(`[dsh-qqbot] 审批 ${approvalId} → ${decisionRaw}（点击者 ${clicker.slice(-6)}）`);
     pending.resolve(decisionRaw === "allow" ? "allow" : decisionRaw === "deny" ? "deny" : "timeout");
     return true;

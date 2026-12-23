@@ -60,9 +60,8 @@ export async function handleRawEvent(bot: BotRuntime, eventType: string, data: u
     const template = config.welcomeMessage || tr(locale, "welcome.default");
     const text = template.replaceAll("{nick}", nick);
     try {
-      const id = await bot.client.sendText({ scope, openid: targetOpenid }, text);
+      const id = await bot.proactiveSend(() => bot.client.sendText({ scope, openid: targetOpenid }, text));
       if (id) rememberSent(bot.state, `${scope}:${targetOpenid}`, id);
-      bot.state.counters.proactive += 1;
       return { handled: true, note: `welcome → ${scope}:${targetOpenid}` };
     } catch (error) {
       return { handled: false, note: `welcome 失败: ${error instanceof Error ? error.message : String(error)}` };

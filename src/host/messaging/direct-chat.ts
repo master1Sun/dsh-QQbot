@@ -1,5 +1,6 @@
 /** 直连模式：不建 dsh 会话，按聊天保存上下文并调用 LLM。 */
 import { createAssistantMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
+import { tr } from "../../shared/reply-i18n.js";
 import { mkdir, readFile, unlink, writeFile } from "../infra/db-fs.js";
 import { dirname, join } from "node:path";
 import type { BotRuntime } from "../bots.js";
@@ -81,9 +82,11 @@ export function createDirectChat(deps: DirectChatDeps) {
     const chatKey = req.record.chatKey;
     const llm = deps.getLlm();
     const sel = deps.resolveModel(bot.appId);
+    const locale = req.config.replyLocale === "en" ? "en" as const : "zh" as const;
     if (!llm || typeof llm.stream !== "function" || !sel) {
       deps.logger.error("[dsh-qqbot] 直连模式不可用：LLM 服务或模型未就绪");
       bot.typing.stop(chatKey);
+      await deps.sendReply(bot, req.record, tr(locale, "direct.unavailable")).catch(() => undefined);
       return;
     }
     const past = await load(chatKey);
@@ -104,6 +107,12 @@ export function createDirectChat(deps: DirectChatDeps) {
     try {
       const stream = llm.stream({ provider: sel.provider, model: sel.model, system, messages, temperature: 0.7 });
       for await (const chunk of stream) {
+        if (chunk.type === "finish") {
+          const reason = (chunk as { reason?: { kind?: string; failure?: { message?: string; code?: string } } }).reason;
+          if (reason?.kind === "error") {
+            throw new Error(reason.failure?.message || reason.failure?.code || "LLM stream failed");
+          }
+        }
         if (chunk.type === "text-delta" && chunk.text) out += chunk.text;
         if (chunk.type === "usage" && (chunk as { usage?: unknown }).usage) {
           deps.onUsage?.(bot, chatKey, (chunk as { usage?: unknown }).usage);
@@ -112,11 +121,13 @@ export function createDirectChat(deps: DirectChatDeps) {
     } catch (error) {
       deps.logger.error("[dsh-qqbot] 直连模式模型调用失败:", error);
       bot.typing.stop(chatKey);
+      await deps.sendReply(bot, req.record, tr(locale, "direct.failed")).catch(() => undefined);
       return;
     }
     const text = out.trim();
     if (!text) {
       bot.typing.stop(chatKey);
+      await deps.sendReply(bot, req.record, tr(locale, "direct.empty")).catch(() => undefined);
       return;
     }
     await deps.sendReply(bot, req.record, text);

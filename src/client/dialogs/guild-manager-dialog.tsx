@@ -11,7 +11,7 @@
 import * as React from "react";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
 import type { RpcCall } from "../types.js";
-import { confirmDlg, errText, formatTime, val } from "../ui.js";
+import { confirmDlg, errText, formatTime, useDialogFocus, val } from "../ui.js";
 import { showToast } from "../toast.js";
 import { AiChatPanel } from "./ai-chat-panel.js";
 
@@ -82,7 +82,7 @@ const defaultScheduleBody = (): string => {
   const start = Date.now() + 60 * 60 * 1000;
   const end = start + 60 * 60 * 1000;
   return JSON.stringify({
-    name: "新日程",
+    name: t("gv.scheduleNewName"),
     start_timestamp: String(start),
     end_timestamp: String(end),
     remind_type: "1",
@@ -584,7 +584,7 @@ export function GuildManager(props: {
     h("div", { className: "qbot-gvFormHead" },
       h("strong", null, chEditId ? t("gv.chEdit") : t("gv.chCreate"))),
     field(t("gv.chName"), h("input", {
-      className: "qbot-input", value: chName, placeholder: "公告区",
+      className: "qbot-input", value: chName, placeholder: t("gv.chNamePlaceholder"),
       onChange: (e: any) => setChName(e.target.value),
     })),
     field(t("gv.chType"), h("select", {
@@ -870,11 +870,11 @@ export function GuildManager(props: {
       }).filter((c) => !!c.value),
     }), t("gv.idPasteHint")),
     field(t("gv.roleRoleId"), h("input", {
-      className: "qbot-input", value: assignRole, placeholder: "身份组 ID",
+      className: "qbot-input", value: assignRole, placeholder: t("gv.roleIdPlaceholder"),
       onChange: (e: any) => setAssignRole(e.target.value),
     })),
     field(t("gv.roleAssignChannel"), h("input", {
-      className: "qbot-input", value: assignChannel, placeholder: "仅身份组 5 需要",
+      className: "qbot-input", value: assignChannel, placeholder: t("gv.roleAssignChannelHint"),
       onChange: (e: any) => setAssignChannel(e.target.value),
     })),
     h("div", { className: "qbot-gvFormActions" },
@@ -1742,10 +1742,12 @@ export function GuildManagerDialog(props: {
 }) {
   const { rpcCall, appId, onClose, initialTab } = props;
   useLocale();
+  const dialogRef = useDialogFocus(true);
   return h("div", {
     className: "qbot-modalOverlay",
   },
     h("div", {
+      ref: dialogRef,
       className: "qbot-modal qbot-modalWide qbot-gvModal",
       role: "dialog", "aria-modal": "true", "aria-label": t("gv.title"),
     },

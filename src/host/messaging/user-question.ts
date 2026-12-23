@@ -49,6 +49,11 @@ export interface UserQuestionAnswer {
 
 /** 提问桥依赖的客户端能力子集（QqApiClient 满足此形状）。 */
 export interface QuestionClient {
+  sendText?: (
+    target: { scope: "c2c" | "group"; openid: string },
+    content: string,
+    opts?: Record<string, unknown>,
+  ) => Promise<string | undefined>;
   sendMarkdown: (
     target: { scope: "c2c" | "group"; openid: string },
     content: string,
@@ -264,6 +269,11 @@ export class UserQuestionBridge {
       const timer = setTimeout(() => {
         this.#pending.delete(questionId);
         this.#logger.info(`[dsh-qqbot] 提问 ${questionId} 超时（${seconds}s），按跳过返回`);
+        const notice = `⏱ 提问已超时（${seconds}s），已按「跳过」处理，机器人将自行决定。`;
+        const sender = this.#client.sendText
+          ? this.#client.sendText(target, notice)
+          : this.#client.sendMarkdown(target, notice);
+        void sender.catch((error: unknown) => this.#logger.warn("[dsh-qqbot] 提问超时回执发送失败:", error));
         resolve(null);
       }, seconds * 1000);
       timer.unref?.();

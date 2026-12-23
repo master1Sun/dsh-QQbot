@@ -10,7 +10,7 @@
  * 其余配置、归档、记忆、统计等一律从空库开始，不读取旧文件。
  */
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dbPath, pluginDataDir } from "./paths.js";
 
@@ -22,8 +22,10 @@ export function getDb(): DatabaseSync {
   const file = dbPath();
   const cached = instances.get(file);
   if (cached) return cached;
-  mkdirSync(pluginDataDir(), { recursive: true });
+  mkdirSync(pluginDataDir(), { recursive: true, mode: 0o700 });
+  try { chmodSync(pluginDataDir(), 0o700); } catch { /* Windows 无 POSIX 权限 */ }
   const db = new DatabaseSync(file);
+  try { chmodSync(file, 0o600); } catch { /* Windows 或无权限时忽略 */ }
   // 不使用 WAL：避免 qqbot.db-wal / qqbot.db-shm 旁文件，目录内只保留 qqbot.db。
   db.exec(`
     PRAGMA busy_timeout = 5000;

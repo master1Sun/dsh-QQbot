@@ -12,7 +12,7 @@
  */
 import * as React from "react";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
-import { confirmDlg, errText, val } from "../ui.js";
+import { confirmDlg, errText, useDialogFocus, val } from "../ui.js";
 import { clearToast, showToast } from "../toast.js";
 import type { RpcCall } from "../types.js";
 import {
@@ -81,6 +81,7 @@ export function ConfigManifestDialog(props: {
   onSaved: () => void;
 }) {
   const { appId, rpcCall, onClose, onSaved } = props;
+  const dialogRef = useDialogFocus(!props.embedded);
   // useLocale() 只用于订阅语言变化触发重渲染；实际语言以宿主翻译结果为准，
   // 避免宿主 locale id 写法特殊时 useLocale() 与 t() 不同步导致帮助文案中英混排。
   useLocale();
@@ -297,6 +298,7 @@ export function ConfigManifestDialog(props: {
 
   return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },
     h("div", {
+      ref: dialogRef,
       ...(props.embedded
         ? { className: "qbot-modal qbot-cmModal is-embedded", role: "dialog", "aria-label": t("manifest.title") }
         : { className: "qbot-modal qbot-cmModal", role: "dialog", "aria-modal": "true", "aria-label": t("manifest.title") }),

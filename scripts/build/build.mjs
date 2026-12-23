@@ -136,10 +136,10 @@ for (const feature of FEATURES) {
     },
   }, null, 2) + "\n", "utf8");
   await writeFile(join(dir, "lib", "index.js"), [
-    `import { applyFeatureSlot, inject } from ${JSON.stringify(PLUGIN_ID)};`,
+    `import { applyFeatureSlot, featureInject } from ${JSON.stringify(PLUGIN_ID)};`,
     ``,
     `export const name = ${JSON.stringify(`qqbot-${feature}`)};`,
-    `export { inject };`,
+    `export const inject = featureInject;`,
     `export const apply = (ctx) => applyFeatureSlot(ctx, ${JSON.stringify(feature)});`,
     ``,
   ].join("\n"), "utf8");

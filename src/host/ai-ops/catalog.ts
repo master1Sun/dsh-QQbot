@@ -39,6 +39,8 @@ export interface AiResolveContext {
 export interface AiChatRequest extends AiResolveContext {
   appId: string;
   text: string;
+  /** QQ 聊天里发起指令的发送者 openid（传入时写操作需通过 permissionAdmins 校验；管理后台调用省略）。 */
+  operator?: string;
 }
 
 /** {code, desc} —— LLM 兜底时按 scope 只发这一小段，避免全量表。 */

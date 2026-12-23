@@ -103,6 +103,14 @@ export class DmNameStore {
     }, SAVE_DELAY_MS);
   }
 
+  /** 停止未触发的防抖写盘（机器人删除/停用时调用，避免写回已删机器人文件）。 */
+  stop(): void {
+    if (this.#timer) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+    }
+  }
+
   async save(): Promise<void> {
     try {
       if (this.#names.size > MAX_ENTRIES) {

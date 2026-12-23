@@ -110,7 +110,7 @@ export interface StoredBotConfig {
   quoteMaxChars?: number;
   /** 是否响应其他机器人发出的消息（默认忽略）。 */
   respondToBots?: boolean;
-  /** 群全量消息价值回复总开关。 */
+  /** 群全量消息直连回复开关：开启全量直连，关闭按价值过滤。 */
   groupFullReply?: boolean;
   /** 价值评分阈值（0–10）。 */
   valueThreshold?: number;
@@ -172,8 +172,10 @@ export interface StoredBotConfig {
   localPathWhitelist?: boolean;
   /** 对话权限注入：把「用户权限设定」块 prepend 到会话 prompt（/perm 自助管理）。 */
   permissionInjection?: boolean;
-  /** 权限管理员名单（openid 列表；空=不设限，任何人可用 /perm 修改；"*"=全部）。 */
+  /** 权限管理员名单（openid 列表；空=fail closed 无人可用管理员操作；"*"=全部）。 */
   permissionAdmins?: string[];
+  /** 定时任务 tool 模式开关（默认 false）。 */
+  toolCommandEnabled?: boolean;
   /** 按群覆盖配置：群 openid → 覆盖字段（聊天行为子集）。 */
   groupOverrides?: Record<string, unknown>;
   [key: string]: unknown;

@@ -25,7 +25,7 @@ import { resolveChatTarget } from "./messaging/state.js";
 import { recordTokenChat, recordTokenUsage } from "./infra/token-usage.js";
 import { installReplyPump } from "./messaging/reply.js";
 import { makeQqbotRoutes } from "./admin/routes.js";
-import { registerRpcChannel, type RpcFence, type RpcChannelOptions } from "./admin/rpc-channel.js";
+import { registerRpcChannel, type RpcChannelOptions } from "./admin/rpc-channel.js";
 import { createWsHub, WS_EVENT_BOTS_CHANGED, WS_EVENT_FEATURES_CHANGED, WS_EVENT_SCHED_SEND } from "./admin/ws-hub.js";
 import { BotRuntimeManager, type BotRuntime } from "./bots.js";
 import { loadGlobalConfig, saveCredentials, upsertBot, type StoredBot, type StoredCredentials } from "./infra/store-file.js";
@@ -56,6 +56,7 @@ import { createReplySender } from "./messaging/reply.js";
 import { createDirectChat } from "./messaging/direct-chat.js";
 import { Outbox } from "./messaging/outbox.js";
 import { QuotaTracker } from "./infra/quota.js";
+import { closeDb } from "./infra/db.js";
 import { handleRawEvent } from "./messaging/events.js";
 import type { ApprovalInteractionEvent } from "./messaging/approval.js";
 import type { ModerationService } from "./moderation/service.js";
@@ -70,7 +71,7 @@ import {
 } from "./core.js";
 import { applyFeature } from "./features/index.js";
 
-export { applyFeatureSlot } from "./features/slot.js";
+export { applyFeatureSlot, inject as featureInject } from "./features/slot.js";
 
 export const name = "qqbot";
 
@@ -269,8 +270,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
   });
   // 主动消息每日配额：**按机器人分池**（各机器人独立额度与用量，互不挤占）。
   // 未指定 appId 时回落主机器人（与 quota.ts 的 __primary__ 池语义一致）。
-  const quota = new QuotaTracker(logger, (appId) => {
-    const bot = (appId ? bots.get(appId) : undefined) ?? bots.primary();
+  let botsRef: BotRuntimeManager | undefined;
+  const quota = new QuotaTracker(logger, (appId: string | undefined) => {
+    const bot = (appId ? botsRef?.get(appId) : undefined) ?? botsRef?.primary();
     return bot?.config.quotaPerDay ?? 50;
   });
   /**
@@ -380,6 +382,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
   // tool 模式：一条「取数 → 加工 → 门控 → 投递」的确定性流水线。
   // 返回 skipped 时表示本次未投递，由调度层归还预扣配额。
   const executeTool = async (entry: ScheduleEntry, bot: BotRuntime): Promise<ScheduleSkipResult | void> => {
+    if (!bot.config.toolCommandEnabled) {
+      throw new Error("定时任务 tool 模式已关闭（toolCommandEnabled=false），拒绝在本机执行命令");
+    }
     const raw = entry.command?.trim();
     // 脚本还在后台生成（保存后异步回填 command）：这轮先跳过，别记成「未配置命令」的失败，
     // 生成完成后下一次触发自然就能跑。
@@ -464,20 +469,42 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
 
   // 每聊天长期记忆 + 投递出箱（可靠性）。
   const memory = new ChatMemoryStore(logger);
-  const outbox = new Outbox(logger);
-  // 出箱重投循环：每 60s 一轮（发送失败的内容走主动消息通道补发）。
+  const outbox = new Outbox(logger, (items, lastError) => {
+    for (const item of items) {
+      const b = bots.get(item.appId);
+      if (b) b.state.counters.errors += 1;
+    }
+    wsHub.broadcast(WS_EVENT_SCHED_SEND, {
+      summary: `投递失败：${items.length} 条回复最终未送达`,
+      ok: false,
+      skipped: false,
+      reason: `出箱消息多次重投失败已丢弃（${String(lastError).slice(0, 120)}），可在归档中核对原回复`,
+    });
+  });
+  // 出箱重投循环：每 60s 一轮（Outbox 内部另有 #flushing 互斥，双保险）。
   const outboxTimer = setInterval(() => {
     void outbox.flush(async (item) => {
       const bot = bots.get(item.appId);
       if (!bot) throw new Error(`机器人 ${item.appId} 不可用`);
-      if (!(await quota.tryConsume(1, item.appId))) throw new Error("主动消息配额不足，稍后重试");
-      await bot.client.sendText({ scope: item.scope, openid: item.openid }, item.content);
-      bot.state.counters.proactive += 1;
-    }).then(({ sent }) => {
-      if (sent > 0) logger.info(`[dsh-qqbot] 出箱重投完成：补发 ${sent} 条`);
-    }).catch(() => { /* flush 内部已处理 */ });
+      await bot.proactiveSend(() => bot.client.sendText({ scope: item.scope, openid: item.openid }, item.content));
+    }).then(({ sent, dropped }) => {
+      if (sent > 0 || dropped > 0) logger.info(`[dsh-qqbot] 出箱重投完成：补发 ${sent} 条，丢弃 ${dropped} 条`);
+    }).catch((error) => {
+      logger.error("[dsh-qqbot] 出箱重投异常:", error);
+    });
   }, 60_000);
   outboxTimer.unref?.();
+
+  // 会话创建失败时 rule 写入的 state.pending 不会经 bindSession 清理：每 60s 清扫超过 2 分钟的残留。
+  const pendingSweepTimer = setInterval(() => {
+    const cutoff = Date.now() - 120_000;
+    for (const bot of bots.list()) {
+      for (const [id, rec] of bot.state.pending) {
+        if (rec.receivedAt < cutoff) bot.state.pending.delete(id);
+      }
+    }
+  }, 60_000);
+  pendingSweepTimer.unref?.();
 
   // webhook 运行时（先占位，机器人事件回调里使用；启动或后台重试成功后赋值）。
   let runtime: WebhookRuntimeLike | null = null;
@@ -492,8 +519,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
   const features = new Set<FeatureName>(["core"]);
 
   // 多机器人运行时管理器：所有机器人 / 连接 / 状态的中枢。
-  const bots = new BotRuntimeManager({
+  const bots: BotRuntimeManager = new BotRuntimeManager({
     logger,
+    quota,
     entryConfig,
     adminToken,
     resolveSecret,
@@ -563,6 +591,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
         });
     },
   });
+  botsRef = bots;
 
   // dsh 聊天列表显隐控制（按机器人 hideInDshChat 开关生效）。
   const chatVisibility = createChatVisibility(ctx, logger);
@@ -934,10 +963,8 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
   // 通道注册不上且异常会被静默吞掉，前端表现为 HTTP 405。
   // 这里对齐框架挂 `/api` 的写法，自己在具备 webServer 的 context 上注册 prefix 路由。
   try {
-    const connection = (ctx as unknown as { connection?: RpcFence }).connection;
     registerRpcChannel({
       ctx: ctx as unknown as RpcChannelOptions["ctx"],
-      fence: connection,
       dispatch: (endpoint, payload) => admin.handle(endpoint, payload),
       onWsUpgrade: (req, socket, head) => wsHub.handleUpgrade(req, socket, head),
     });
@@ -976,6 +1003,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
       disposeRoute();
     } catch { /* 已卸载 */ }
     clearInterval(outboxTimer);
+    clearInterval(pendingSweepTimer);
     if (runtimeRetryTimer) {
       clearInterval(runtimeRetryTimer);
       runtimeRetryTimer = null;
@@ -993,5 +1021,6 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { 
         /* 规则卸载失败不影响插件卸载 */
       }
     }
+    closeDb();
   };
 }

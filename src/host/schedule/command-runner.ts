@@ -205,7 +205,17 @@ export async function runCommand(command: string, options: CommandRunOptions = {
     encoding: "buffer",
   };
   if (options.cwd && options.cwd.trim()) shellOpts.cwd = options.cwd.trim();
-  if (options.env) shellOpts.env = { ...process.env, ...options.env };
+  // 环境变量白名单透传：不继承宿主全部 process.env（避免把宿主 API Key/凭据泄漏给脚本或经 stdout 发回群里）。
+  const passthrough: Record<string, string> = {};
+  for (const key of [
+    "PATH", "Path", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec",
+    "TEMP", "TMP", "USERPROFILE", "HOME", "USER", "USERNAME", "LANG", "TZ",
+  ]) {
+    const v = process.env[key];
+    if (typeof v === "string") passthrough[key] = v;
+  }
+  passthrough.PYTHONIOENCODING = "utf-8";
+  shellOpts.env = { ...passthrough, ...(options.env ?? {}) };
   try {
     const { stdout, stderr } = (await execAsync(cmd, shellOpts)) as unknown as { stdout: Buffer; stderr: Buffer };
     return {

@@ -11,7 +11,7 @@ import { useGroupInfos, type GroupInfo } from "../group-info.js";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
 import { looksLikeMarkdown, renderMarkdown } from "../md.js";
 import type { RpcCall } from "../types.js";
-import { confirmDlg, errText, formatTime, val } from "../ui.js";
+import { confirmDlg, errText, formatTime, useDialogFocus, val } from "../ui.js";
 import { ArchivedMediaView } from "./archive-media.js";
 
 type ChatScope = "group" | "c2c";
@@ -56,9 +56,9 @@ function fmtMonth(month: string): string {
 /** 左栏/右栏标题用的会话名：群聊优先用官方群资料里的真实群名，失败回退旧逻辑。 */
 function chatTitle(c: ChatSummary, info?: GroupInfo): string {
   const tail = String(c.openid ?? "").slice(-6);
-  if (c.scope === "c2c") return c.name || `用户 ${tail}`;
+  if (c.scope === "c2c") return c.name || fmt("archive.userFallback", tail);
   if (info?.group_name) return info.group_name;
-  return c.lastSenderName ? `群 · ${c.lastSenderName}` : `群 ${tail}`;
+  return c.lastSenderName ? fmt("archive.groupWithSender", c.lastSenderName) : fmt("archive.groupFallback", tail);
 }
 
 /** QQ 表情/表情包标签（平台只下发 <faceType=...> 元数据，无图片可回显）。 */
@@ -307,6 +307,7 @@ export function ArchiveDialog(props: {
   onClose: () => void;
 }) {
   const { rpcCall, detailAppId, onClose } = props;
+  const dialogRef = useDialogFocus(!props.embedded);
 
   const [loadingChats, setLoadingChats] = React.useState(true);
   const [error, setError] = React.useState("");
@@ -630,6 +631,7 @@ export function ArchiveDialog(props: {
 
   return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },
     h("div", {
+      ref: dialogRef,
       ...(props.embedded
         ? { className: "qbot-modal qbot-modalWide is-embedded", role: "dialog", "aria-label": t("archive.tab") }
         : { className: "qbot-modal qbot-modalWide", role: "dialog", "aria-modal": "true", "aria-label": t("archive.tab") }),
@@ -838,7 +840,7 @@ export function ArchiveDialog(props: {
                             mediaSkipped.length > 0
                               ? h("div", { className: "qbot-msgNote" },
                                   mediaSkipped.map((s, si) => h("div", { key: `s${si}` },
-                                    fmt("archive.mediaSkippedItem", String(s?.name ?? "(未命名)"), String(s?.reason ?? "未知原因")))))
+                                    fmt("archive.mediaSkippedItem", String(s?.name ?? t("archive.unnamed")), String(s?.reason ?? t("archive.unknownReason"))))))
                               : null,
                             r.note && r.kind !== "reply"
                               ? h("div", { className: "qbot-msgNote" }, String(r.note))

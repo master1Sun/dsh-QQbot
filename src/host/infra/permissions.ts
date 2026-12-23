@@ -4,7 +4,7 @@
  * `permissionBlock` 把它包成 prompt 顶部的指令块注入新会话。
  *
  * 自助入口 = 聊天命令 /perm：view 任何人可读；set/clear 受 permissionAdmins 约束——
- * 名单为空（默认 []）即不设限、任何人可改；配了名单才仅名单内可改（"*"=全部）。
+ * 名单为空（默认 []）= fail closed 无人可改；配了名单才仅名单内可改（"*"=全部），且仅限单聊修改。
  */
 import { mkdir, readFile, rm, writeFile } from "./db-fs.js";
 import { dirname, join } from "node:path";
@@ -76,11 +76,11 @@ function permissionBlock(text: string): string {
 }
 
 /**
- * 判定 openid 是否可修改权限：名单为空=不设限（true）；含 "*"=全部放行；
- * 否则仅名单内 openid 可改。
+ * 判定 openid 是否拥有权限管理员身份：名单为空/未配置 = false（fail closed）；
+ * 含 "*"=全部放行；否则仅名单内非空 openid 视为管理员。
  */
 function isPermissionAdmin(adminOpenids: string[] | undefined, openid: string): boolean {
-  if (!adminOpenids || adminOpenids.length === 0) return true;
+  if (!Array.isArray(adminOpenids) || adminOpenids.length === 0) return false;
   return adminOpenids.includes("*") || (openid !== "" && adminOpenids.includes(openid));
 }
 

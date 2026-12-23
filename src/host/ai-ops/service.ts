@@ -277,6 +277,19 @@ export class AiOpsService {
     const client = bot.client;
     const label = ACTION_LABELS[action.a] ?? action.a;
 
+    // 来自 QQ 聊天工具的操作：写动作必须校验发起人是否为权限管理员（空名单 fail closed）。
+    const READONLY_ACTIONS = new Set([
+      "g.info", "g.members", "g.join", "g.logs",
+      "c.info", "c.channels", "c.members", "c.roles", "c.logs",
+      "help",
+    ]);
+    if (req.operator !== undefined && !READONLY_ACTIONS.has(action.a)) {
+      const { isPermissionAdmin } = await import("../infra/permissions.js");
+      if (!isPermissionAdmin(bot.config.permissionAdmins, req.operator)) {
+        return { ok: false, reply: "群/频道的写操作仅限权限管理员（permissionAdmins 名单内）执行，本次未操作。" };
+      }
+    }
+
     // ── 群聊管理 ────────────────────────────────────────────────────────────
     if (action.a === "g.info") {
       if (!req.groupOpenid) return this.#needTarget();
@@ -340,7 +353,9 @@ export class AiOpsService {
     if (action.a === "g.send") {
       if (!req.groupOpenid) return this.#needTarget();
       if (!action.text) return { ok: false, reply: "请告诉我消息内容，例如：发消息 大家好" };
-      await client.sendText({ scope: "group", openid: req.groupOpenid }, action.text);
+      const groupOpenid = req.groupOpenid;
+      const text = action.text;
+      await bot.proactiveSend(() => client.sendText({ scope: "group", openid: groupOpenid }, text));
       return { ok: true, reply: `已发送到本群：${action.text.slice(0, 40)}${action.text.length > 40 ? "…" : ""}` };
     }
     if (action.a === "g.modOn" || action.a === "g.modOff") {

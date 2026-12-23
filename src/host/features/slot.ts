@@ -11,7 +11,7 @@ import { waitForCore, type FeatureName } from "../core.js";
 import { applyFeature } from "./index.js";
 
 /** 与基础连接一致的宿主依赖，保证 cordis 按相同顺序激活。 */
-export const inject = ["connection", "webServer", "agents", "agentPresets", "permissionPresets"];
+export const inject = ["connection", "webServer", "agents", "agentPresets", "permissionPresets", "qqbot"];
 
 export async function applyFeatureSlot(
   ctx: Context,

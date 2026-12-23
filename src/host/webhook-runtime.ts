@@ -269,6 +269,12 @@ export class QqWebhookRuntime extends Service {
   private readonly rules = new Map<string, RuleRegistration>();
   private readonly selfCtx: Context;
   private closing = false;
+  /** 全局并发上限（防刷屏时并发审核/会话创建无限增长）与排队上限（超出丢弃并打 warn）。 */
+  private runningCount = 0;
+  private readonly runWaiters: Array<() => void> = [];
+  private queuedCount = 0;
+  private static readonly MAX_CONCURRENT = 8;
+  private static readonly MAX_QUEUED = 64;
 
   constructor(ctx: Context) {
     // 本地类型垫片与宿主 cordis 的类/接口合并形状不同，这里按运行时契约透传。
@@ -319,7 +325,31 @@ export class QqWebhookRuntime extends Service {
   }
 
   private startInvocation(registration: RuleRegistration, delivery: VerifiedDeliveryLike): void {
+    if (this.runningCount >= QqWebhookRuntime.MAX_CONCURRENT && this.queuedCount >= QqWebhookRuntime.MAX_QUEUED) {
+      (this.selfCtx as unknown as { logger: { warn(message: string): void } }).logger.warn(
+        `[dsh-qqbot] 入站事件积压超过 ${QqWebhookRuntime.MAX_QUEUED} 条，已丢弃 delivery=${delivery.deliveryId}`,
+      );
+      return;
+    }
+    let acquired = false;
+    const release = () => {
+      if (!acquired) return;
+      acquired = false;
+      this.runningCount -= 1;
+      const next = this.runWaiters.shift();
+      if (next) {
+        this.runningCount += 1;
+        next();
+      }
+    };
     const tracked = Promise.resolve().then(async () => {
+      if (this.runningCount < QqWebhookRuntime.MAX_CONCURRENT) {
+        this.runningCount += 1;
+        acquired = true;
+      } else {
+        this.queuedCount += 1;
+        await new Promise<void>((resolve) => this.runWaiters.push(() => { this.queuedCount -= 1; acquired = true; resolve(); }));
+      }
       registration.controller.signal.throwIfAborted();
       const request = await registration.rule.run(delivery, registration.controller.signal);
       registration.controller.signal.throwIfAborted();
@@ -341,6 +371,7 @@ export class QqWebhookRuntime extends Service {
         );
       }
     }).finally(() => {
+      release();
       registration.active.delete(tracked);
     });
     registration.active.add(tracked);

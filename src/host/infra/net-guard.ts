@@ -99,10 +99,9 @@ export async function assertSafeMediaUrl(rawUrl: string, guard: Pick<MediaGuardO
   if (!host) throw new Error("URL 缺少主机名");
   if (isTrustedHost(host)) return;
 
-  // IP 字面量：直接判定保留段。
+  // IP 字面量：内网/保留段无论 ssrfGuard 开关如何都拒绝。
   if (isReservedIp(host)) {
-    if (!guard.ssrfGuard) return;
-    throw new Error(`拒绝请求内网/保留地址 ${host}：媒体 URL 不允许指向私有网络（SSRF 防护，可在设置中调整）`);
+    throw new Error(`拒绝请求内网/保留地址 ${host}：媒体 URL 不允许指向私有网络`);
   }
   if (!guard.ssrfGuard) return;
 
@@ -134,27 +133,48 @@ function insideRoot(child: string, root: string): boolean {
   return c === r || c.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
 }
 
+const SENSITIVE_FILE_NAMES = new Set([
+  "bots.json", "credentials.json", "global.json", "qqbot.db",
+  "outbox.json", "settings.yaml", "settings.yml",
+]);
+const SENSITIVE_DIR_SEGMENTS = new Set([".ssh", ".gnupg", "credentials", ".aws", ".kube"]);
+const SENSITIVE_EXTENSIONS = /\.(?:db|sqlite|sqlite3|db-wal|db-shm|pem|key|p12|pfx)$/i;
+
+/** 敏感文件硬黑名单（凭据库、密钥、数据库等），与开关无关一律禁止外发。 */
+function assertNotSensitiveFile(target: string): void {
+  const base = path.basename(target).toLowerCase();
+  if (SENSITIVE_FILE_NAMES.has(base) || SENSITIVE_EXTENSIONS.test(base)) {
+    throw new Error(`禁止外发敏感文件：${target}`);
+  }
+  const segments = target.split(/[\\/]+/).map((s) => s.toLowerCase());
+  if (segments.some((s) => SENSITIVE_DIR_SEGMENTS.has(s)) || base.startsWith(".env")) {
+    throw new Error(`禁止外发敏感目录或环境配置文件：${target}`);
+  }
+}
+
 /**
  * 校验本地媒体路径是否可读并发送。通过时返回规范化后的绝对路径。
  * 允许根按 realpath 归一（目录不存在时按 resolve 结果比对）；文件必须存在。
- * localPathWhitelist 关闭时只要求路径是绝对路径（SDK 自身要求）。
+ * 允许根包含性校验与敏感文件黑名单始终强制生效（不受 localPathWhitelist 开关影响）。
  */
 export async function assertLocalMediaPath(
   rawPath: string,
   guard: Pick<MediaGuardOptions, "localPathWhitelist" | "allowedRoots" | "logger">,
 ): Promise<string> {
+  if (!rawPath || !rawPath.trim()) throw new Error("本地路径不能为空");
   const resolved = path.resolve(rawPath.trim());
-  if (!guard.localPathWhitelist) return resolved;
-
-  // 文件必须存在（SDK 发送同样要求），存在则 realpath 归一防符号链接穿越。
   let target = resolved;
   try {
     const info = await stat(resolved);
-    if (info.isFile()) target = await realpath(resolved);
-  } catch {
+    if (!info.isFile()) throw new Error(`不是普通文件：${resolved}`);
+    target = await realpath(resolved);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("不是普通文件")) throw error;
     throw new Error(`文件不存在：${resolved}`);
   }
-  const roots = guard.allowedRoots.map((r) => path.resolve(r));
+  assertNotSensitiveFile(target);
+  // 即使调用方关闭了 localPathWhitelist，也只允许落在配置的允许根内（白名单为强制底线）。
+  const roots = guard.allowedRoots.map((r) => path.resolve(r)).filter((r) => r.length > 0);
   const realRoots = await Promise.all(roots.map(async (r) => {
     try {
       return await realpath(r);
@@ -166,6 +186,6 @@ export async function assertLocalMediaPath(
   guard.logger?.warn(`[dsh-qqbot] 本地路径白名单拦截: ${target}（允许根: ${realRoots.join(" ; ")}）`);
   throw new Error(
     `本地路径不在允许范围内：${target}。允许的根目录：${realRoots.join(" ; ")}`
-    + "（把文件放到工作区目录下，或在设置中调整工作区/关闭路径白名单）",
+    + "（请把文件放到工作区目录下再发送）",
   );
 }

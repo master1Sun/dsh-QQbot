@@ -56,6 +56,7 @@ import type { GuildKeywordService } from "../guild-keyword-mod/service.js";
 import type { AiOpsService } from "../ai-ops/service.js";
 import type { ChatMemoryStore } from "../infra/memory.js";
 import { disabledFeatureForEndpoint, FEATURE_LABELS, type QqbotCore } from "../core.js";
+import { parseAndValidate } from "../../shared/config-schema.js";
 
 export interface AdminServiceContext {
   /** 多机器人运行时：所有按 appId 的查询 / 操作入口。 */
@@ -238,10 +239,24 @@ export function createAdminService(ctx: AdminServiceContext) {
       gconf.adminToken = adminToken.trim();
       await saveGlobalConfig(gconf);
     }
+    // 宿主侧二次校验：只接受 schema 内字段，非 null 值过类型/枚举/区间校验（防绕过前端直调 RPC）。
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rest)) {
+      if (!BOT_CONFIG_FIELDS.includes(k)) continue;
+      clean[k] = v;
+    }
+    const nonNull = Object.fromEntries(Object.entries(clean).filter(([, v]) => v !== null));
+    const modelObj = nonNull.model && typeof nonNull.model === "object" && !Array.isArray(nonNull.model);
+    if (modelObj) delete nonNull.model;
+    const parsed = parseAndValidate(JSON.stringify(nonNull));
+    const issues = [
+      ...(!parsed.ok ? [{ path: "", code: "syntax" }] : (parsed.issues ?? []).filter((i) => i.code !== "unknown")),
+    ];
+    if (issues.length) {
+      return { ok: false, error: `配置字段校验失败：${issues.map((i) => `${i.path || "(root)"}(${i.code})`).join(", ")}` };
+    }
     // 行为配置写入该机器人独立 config，仅对该机器人热生效。
-    // patchBotConfig 对 bots.json 中不存在的机器人是静默无操作，必须以返回的
-    // bots.json 为准校验目标机器人确实存在，避免「返回成功却没写入」。
-    const savedFile = await patchBotConfig(appId, rest);
+    const savedFile = await patchBotConfig(appId, clean);
     const savedBot = savedFile.bots.find((b) => b.appId === appId);
     if (!savedBot) {
       return { ok: false, error: `机器人 ${maskAppId(appId)} 不存在，配置未写入` };
@@ -498,8 +513,11 @@ export function createAdminService(ctx: AdminServiceContext) {
     const openid = typeof payload.openid === "string" ? payload.openid.trim() : "";
     const content = typeof payload.content === "string" ? payload.content.trim() : "";
     if (!scope || !openid || !content) return { ok: false, error: "scope/openid/content 必填" };
-    await bot.client.sendText({ scope, openid } satisfies ReplyTarget, content);
-    bot.state.counters.proactive += 1;
+    try {
+      await bot.proactiveSend(() => bot.client.sendText({ scope, openid } satisfies ReplyTarget, content));
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
     void bot.archiver.append({ kind: "proactive", chat: scope + ":" + openid, content, note: `manual:${bot.appId}` });
     return { ok: true, data: { sent: true, appId: bot.appId } };
   };

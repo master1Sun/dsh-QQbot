@@ -76,11 +76,11 @@ export function renderMarkdown(src: string): string {
       continue;
     }
 
-    // 引用 >（连续行合并）
-    if (/^&gt;|^>/.test(trimmed)) {
+    // 引用 >（连续行合并；正文同样先 escapeHtml 再进 inline）
+    if (/^>|^&gt;/.test(trimmed)) {
       const body: string[] = [];
-      while (i < rawLines.length && /^\s*&gt;?\s?|^\s*>\s?/.test(rawLines[i]) && rawLines[i].trim()) {
-        body.push(rawLines[i].replace(/^\s*&gt;\s?|^\s*>\s?/, ""));
+      while (i < rawLines.length && /^\s*(?:>|&gt;)/.test(rawLines[i]) && rawLines[i].trim()) {
+        body.push(escapeHtml(rawLines[i].replace(/^\s*(?:>|&gt;)\s?/, "")));
         i += 1;
       }
       out.push(`<blockquote>${para(body)}</blockquote>`);
@@ -109,7 +109,7 @@ export function renderMarkdown(src: string): string {
     while (i < rawLines.length) {
       const cur = rawLines[i];
       const t = cur.trim();
-      if (!t || /^```/.test(t) || /^(#{1,6})\s/.test(t) || /^[-*]\s/.test(t) || /^\d+[.)]\s/.test(t) || /^>\s?/.test(t)) break;
+      if (!t || /^```/.test(t) || /^(#{1,6})\s/.test(t) || /^[-*]\s/.test(t) || /^\d+[.)]\s/.test(t) || /^>\s?/.test(t) || /^&gt;/.test(t)) break;
       paraLines.push(escapeHtml(cur));
       i += 1;
     }

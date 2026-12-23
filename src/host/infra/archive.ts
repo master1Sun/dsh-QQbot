@@ -181,6 +181,17 @@ async function listMonthFiles(): Promise<MonthFile[]> {
 
 // ── 写入 ────────────────────────────────────────────────────────────────────
 
+/** 按归档文件路径串行化的写锁：append 与 markRecalled 共用，防止「读-改-整写」覆盖并发追加。 */
+const archiveWriteLocks = new Map<string, Promise<unknown>>();
+function withArchiveFileLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const prev = archiveWriteLocks.get(path) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(work);
+  archiveWriteLocks.set(path, next);
+  return next.finally(() => {
+    if (archiveWriteLocks.get(path) === next) archiveWriteLocks.delete(path);
+  });
+}
+
 export class Archiver {
   #enabled: () => boolean;
   #logger: Logger;
@@ -205,8 +216,10 @@ export class Archiver {
     const line = `${JSON.stringify({ ts, ...(this.#bot ? { bot: this.#bot } : {}), ...record })}\n`;
     try {
       const target = monthFile(chatDirName(record.chat), ts.slice(0, 7));
-      await mkdir(join(archiveRoot(), target.chatDir), { recursive: true });
-      await appendFile(target.path, line, "utf8");
+      await withArchiveFileLock(target.path, async () => {
+        await mkdir(join(archiveRoot(), target.chatDir), { recursive: true });
+        await appendFile(target.path, line, "utf8");
+      });
       this.#warned = false;
     } catch (error) {
       if (!this.#warned) {
@@ -232,6 +245,7 @@ export class Archiver {
     const dir = chatDirName(chat);
     const files = (await listMonthFiles()).filter((f) => f.chatDir === dir);
     for (const file of files) {
+      const hit = await withArchiveFileLock(file.path, async (): Promise<boolean> => {
       const lines = await readLines(file.path);
       let changed = false;
       const rewritten = lines.map((line) => {
@@ -250,9 +264,12 @@ export class Archiver {
           this.#logger.error("[dsh-qqbot] 归档撤回标记写入失败:", error);
           return false;
         }
-        // 继续扫描其它月份文件：同一消息可能被入站流程重复归档（@ 孪生事件等）。
+        // 命中一条即返回（与原行为一致）。
         return true;
       }
+      return false;
+      });
+      if (hit) return true;
     }
     return false;
   }

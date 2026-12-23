@@ -1035,8 +1035,26 @@ export class Scheduler {
       }
     }
     if (this.#ctx.quota && !(await this.#ctx.quota.tryConsume(1, bot.appId))) {
-      // 配额耗尽：5 分钟后重试（不报错误）。按该机器人自己的池判定。
-      entry.nextRunAt = toShanghaiISOOrNull(new Date(now.getTime() + 5 * 6e4));
+      // 配额耗尽：at 一次性提醒绝不顺延到次日补发（过期不补发原则一致）；周期任务顺延到下一自然触发点并记录跳过原因。
+      const reason = "主动消息每日配额已用尽，本次提醒未发送";
+      if (entry.type === "at") {
+        entry.lastError = reason;
+        entry.lastSkipAt = toShanghaiISO(now);
+        entry.lastSkipReason = reason;
+        await this.#ctx.store.removeById(entry.id);
+        this.#ctx.logger.warn(`[dsh-qqbot] 一次性定时任务 ${entry.id} 因主动配额耗尽未发出，已删除（不顺延）`);
+        this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: false, skipped: false, reason });
+        return;
+      }
+      const naturalNext = nextRunFor(entry, now);
+      entry.nextRunAt = naturalNext
+        ? toShanghaiISOOrNull(naturalNext)
+        : toShanghaiISOOrNull(new Date(now.getTime() + 5 * 6e4));
+      entry.lastSkipAt = toShanghaiISO(now);
+      entry.lastSkipReason = reason;
+      entry.lastError = reason;
+      this.#ctx.logger.warn(`[dsh-qqbot] 定时任务 ${entry.id} 因主动配额耗尽跳过本次（下一触发点顺延）`);
+      this.#ctx.onSendEvent?.({ summary: sendEventSummary(entry), appId: bot.appId, ok: false, skipped: true, reason });
       return;
     }
     try {

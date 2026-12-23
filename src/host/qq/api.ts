@@ -17,7 +17,25 @@
  *   注意 message_reference 与 Markdown 在部分场景会被平台剥离 Markdown，此时本条转纯文本但引用卡片保留。
  */
 import type { ReplyTarget } from "../../shared/types.js";
+import { formatQqApiErrorZh } from "../../shared/qq-error.js";
 import { QQBot, type MediaFileType } from "@tencent-connect/qqbot-nodejs";
+
+/** OpenAPI 请求默认超时（ms），防止半开连接永久挂起会话发送链。 */
+const API_TIMEOUT_MS = 15_000;
+/** 文件/素材上传与下载超时（ms）。 */
+const UPLOAD_TIMEOUT_MS = 60_000;
+
+/** 为无 signal 参数的 SDK 调用补超时兜底；超时不改变业务错误语义（上层按结果不确定处理）。 */
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} 超时（${Math.round(ms / 1000)}s，未收到平台响应）`)), ms);
+    timer.unref?.();
+    work.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
 
 export interface QqApiClientOptions {
   /** 每次发消息时读取当前凭据（支持扫码后热更新）。 */
@@ -216,6 +234,7 @@ export class QqApiClient {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ appId, clientSecret: appSecret }),
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -238,14 +257,21 @@ export class QqApiClient {
       method,
       headers: { "content-type": "application/json", authorization: `QQBot ${token}` },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
     const text = await res.text().catch(() => "");
     if (!res.ok && res.status !== 204) {
-      const err = new Error(`QQ API ${method} ${path} 失败: HTTP ${res.status} ${text.slice(0, 300)}`);
-      try {
-        const parsed = JSON.parse(text) as QqApiErrorShape;
-        (err as Error & { code?: number }).code = Number(parsed?.code);
-      } catch { /* 保留 HTTP 状态即可 */ }
+      let parsed: unknown;
+      try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+      const label = `QQ API ${method} ${path} `;
+      const err = new Error(
+        parsed ? formatQqApiErrorZh(label, parsed, res.status) : `${label}失败: HTTP ${res.status} ${text.slice(0, 120)}`,
+      );
+      this.#options.logger.warn?.(`[dsh-qqbot] ${label}原始响应: HTTP ${res.status} ${text.slice(0, 500)}`);
+      if (parsed && typeof parsed === "object") {
+        const rawCode = Number((parsed as QqApiErrorShape).code);
+        if (Number.isFinite(rawCode)) (err as Error & { code?: number }).code = rawCode;
+      }
       throw err;
     }
     if (!text) return {};
@@ -255,6 +281,16 @@ export class QqApiClient {
     } catch {
       return {};
     }
+  }
+
+  /** 构造平台失败错误：原始响应写日志，抛出文案走可读提示。 */
+  #apiError(label: string, payload: unknown): Error {
+    const raw = JSON.stringify(payload)?.slice(0, 500) ?? "";
+    this.#options.logger.warn?.(`[dsh-qqbot] ${label}失败，原始返回: ${raw}`);
+    const err = new Error(formatQqApiErrorZh(label, payload));
+    const code = payload && typeof payload === "object" ? Number((payload as QqApiErrorShape).code) : NaN;
+    if (Number.isFinite(code)) (err as Error & { code?: number }).code = code;
+    return err;
   }
 
   /**
@@ -291,6 +327,7 @@ export class QqApiClient {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `QQBot ${token}` },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
       },
     );
     if (!res.ok && res.status !== 204) {
@@ -495,7 +532,7 @@ export class QqApiClient {
   /** 撤回一条消息（机器人自己发的，或有权撤回的群消息）。 */
   async recall(target: ReplyTarget, messageId: string): Promise<void> {
     if (!this.#sdk) throw new Error("QQ SDK 未就绪（机器人未连接），无法撤回");
-    await this.#sdk.recallMessage(this.#sdkTarget(target), messageId);
+    await withTimeout(this.#sdk.recallMessage(this.#sdkTarget(target), messageId), API_TIMEOUT_MS * 2, "撤回消息");
   }
 
   /**
@@ -508,7 +545,7 @@ export class QqApiClient {
     { msgId, content }: { msgId?: string; content?: string } = {},
   ): Promise<void> {
     if (!this.#sdk) throw new Error("QQ SDK 未就绪（机器人未连接），无法发送图片");
-    const { message } = await this.#sdk.sendImage(this.#sdkTarget(target, msgId), source, { content });
+    const { message } = await withTimeout(this.#sdk.sendImage(this.#sdkTarget(target, msgId), source, { content }), UPLOAD_TIMEOUT_MS, "发送图片");
     if (!message) throw new Error("QQ 图片发送未返回消息（可能配额/权限受限）");
   }
 
@@ -519,7 +556,7 @@ export class QqApiClient {
     { msgId, fileName, content }: { msgId?: string; fileName?: string; content?: string } = {},
   ): Promise<void> {
     if (!this.#sdk) throw new Error("QQ SDK 未就绪（机器人未连接），无法发送文件");
-    const { message } = await this.#sdk.sendFile(this.#sdkTarget(target, msgId), source, { fileName, content });
+    const { message } = await withTimeout(this.#sdk.sendFile(this.#sdkTarget(target, msgId), source, { fileName, content }), UPLOAD_TIMEOUT_MS, "发送文件");
     if (!message) throw new Error("QQ 文件发送未返回消息（可能配额/权限受限）");
   }
 
@@ -530,7 +567,7 @@ export class QqApiClient {
     { msgId }: { msgId?: string } = {},
   ): Promise<void> {
     if (!this.#sdk) throw new Error("QQ SDK 未就绪（机器人未连接），无法发送语音");
-    const { message } = await this.#sdk.sendVoice(this.#sdkTarget(target, msgId), source);
+    const { message } = await withTimeout(this.#sdk.sendVoice(this.#sdkTarget(target, msgId), source), UPLOAD_TIMEOUT_MS, "发送语音");
     if (!message) throw new Error("QQ 语音发送未返回消息（可能配额/权限受限）");
   }
 
@@ -542,7 +579,7 @@ export class QqApiClient {
     { msgId, content, fileName }: { msgId?: string; content?: string; fileName?: string } = {},
   ): Promise<void> {
     if (!this.#sdk) throw new Error("QQ SDK 未就绪（机器人未连接），无法发送媒体");
-    const { message } = await this.#sdk.sendMedia({ target: this.#sdkTarget(target, msgId), fileType, ...source, content, fileName });
+    const { message } = await withTimeout(this.#sdk.sendMedia({ target: this.#sdkTarget(target, msgId), fileType, ...source, content, fileName }), UPLOAD_TIMEOUT_MS, "发送媒体");
     if (!message) throw new Error("QQ 媒体发送未返回消息（可能配额/权限受限）");
   }
 
@@ -626,7 +663,7 @@ export class QqApiClient {
       buffer = source.buffer;
       fileName = source.fileName || "image.png";
     } else if (source.url) {
-      const res = await fetch(source.url);
+      const res = await fetch(source.url, { signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
       if (!res.ok) throw new Error(`下载图片失败: HTTP ${res.status}`);
       buffer = Buffer.from(await res.arrayBuffer());
       let fromUrl: RegExpExecArray | null = /\.(png|jpe?g|gif|webp)(?:[?#]|$)/i.exec(new URL(source.url).pathname || "");
@@ -651,12 +688,13 @@ export class QqApiClient {
     });
     const uploadId = typeof prepared.upload_id === "string" ? prepared.upload_id : "";
     const presignedUrl = typeof prepared.presigned_url === "string" ? prepared.presigned_url : "";
-    if (!uploadId || !presignedUrl) throw new Error(`素材上传 prepare 失败: ${JSON.stringify(prepared).slice(0, 200)}`);
+    if (!uploadId || !presignedUrl) throw this.#apiError("素材上传 prepare", prepared);
     // ② PUT 直传二进制（预签名 URL，不带鉴权头）
     const put = await fetch(presignedUrl, {
       method: "PUT",
       headers: { "content-type": contentType },
       body: new Uint8Array(buffer),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
     if (!put.ok) throw new Error(`素材直传失败: HTTP ${put.status}`);
     // ③ 完成登记：md5 必须是 PUT 响应 ETag（去引号 / 弱标记），否则平台报 40093006 请求参数错误。
@@ -668,7 +706,7 @@ export class QqApiClient {
     });
     const url = typeof done.url === "string" ? done.url : "";
     const imageId = typeof done.image_id === "string" ? done.image_id : "";
-    if (!url) throw new Error(`素材上传 complete 失败: ${JSON.stringify(done).slice(0, 200)}`);
+    if (!url) throw this.#apiError("素材上传 complete", done);
     return { url, imageId };
   }
 
@@ -680,7 +718,7 @@ export class QqApiClient {
     // 兼容两种响应壳：裸 { url } 与 { data: { url } }（部分端点外层还有 retcode 壳）。
     const shell = (data.data && typeof data.data === "object" ? data.data : data) as Record<string, unknown>;
     const url = typeof shell.url === "string" ? shell.url : "";
-    if (!url) throw new Error(`生成分享链接失败: ${JSON.stringify(data).slice(0, 200)}`);
+    if (!url) throw this.#apiError("生成分享链接", data);
     return url;
   }
 
@@ -712,7 +750,7 @@ export class QqApiClient {
   async createPanel(body: Record<string, unknown>): Promise<string> {
     const data = await this.#request("POST", "/v2/panels", body);
     const id = typeof data.panel_id === "string" ? data.panel_id : "";
-    if (!id) throw new Error(`创建指令面板失败: ${JSON.stringify(data).slice(0, 200)}`);
+    if (!id) throw this.#apiError("创建指令面板", data);
     return id;
   }
 
@@ -899,7 +937,7 @@ export class QqApiClient {
     if (remark) body.remark = remark.slice(0, 255);
     const data = await this.#request("POST", "/v2/groups/join_approval_strategy", body);
     const id = typeof data.strategy_id === "string" ? data.strategy_id : "";
-    if (!id) throw new Error(`创建审批策略失败: ${JSON.stringify(data).slice(0, 200)}`);
+    if (!id) throw this.#apiError("创建审批策略", data);
     return id;
   }
 

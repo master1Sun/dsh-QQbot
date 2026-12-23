@@ -52,6 +52,17 @@ export function makeQqbotRoutes({ logger, admin }: RouteContext): WebRoute {
     const segments = tail.split("/").filter(Boolean);
 
     try {
+      // 同源校验：携带 Origin 的请求必须与本服务 Host 一致（防网页跨站触发扫码登录等状态变更）。
+      const origin = req.headers.origin;
+      if (typeof origin === "string" && origin) {
+        try {
+          if (new URL(origin).host !== req.headers.host) {
+            return json(res, 403, { ok: false, error: "cross-origin request rejected" });
+          }
+        } catch {
+          return json(res, 403, { ok: false, error: "invalid origin" });
+        }
+      }
       // 管理端点（委托 admin service）。
       if (method === "GET" && segments[0] === "status" && segments.length === 1) {
         return json(res, 200, admin.status());

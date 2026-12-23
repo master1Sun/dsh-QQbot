@@ -123,14 +123,18 @@ export function parseAtTime(input: string, now: Date): { at: string; content: st
 
 export const HELP_TEXT = helpText("zh");
 
-/** 会话当前绑定的被动回复记录（如无则用兜底目标）。 */
+/** 会话当前绑定的被动回复记录（recordBySession 以 sessionId 为键，先经 chatSession 转换）。 */
 function recordFor(state: BotState, chatKey: string, fallbackTarget: ReplyTarget, fallbackMsgId: string): PassiveReplyRecord {
-  const existing = state.recordBySession.get(chatKey);
+  const sessionId = state.chatSession.get(chatKey);
+  const existing = sessionId ? state.recordBySession.get(sessionId) : undefined;
   if (existing) {
     return { ...existing, msgId: fallbackMsgId || existing.msgId, nextSeq: 1, receivedAt: Date.now() };
   }
   return { target: fallbackTarget, chatKey, msgId: fallbackMsgId, nextSeq: 1, receivedAt: Date.now(), quoteMention: true };
 }
+
+/** 群内无需 @ 即可使用的只读命令（其余写命令在群内必须 @ 机器人）。 */
+const GROUP_NO_AT_COMMANDS = new Set(["/help", "/菜单", "/status"]);
 
 export interface CommandOutcome {
   handled: boolean;
@@ -149,7 +153,7 @@ function stripLeadingMentions(text: string): string {
 /** 解析并执行命令；非命令返回 { handled: false }。 */
 export async function runCommand(
   text: string,
-  { scope, openid, sender, msgId }: { scope: ReplyTarget["scope"]; openid: string; sender: string; msgId: string },
+  { scope, openid, sender, msgId, isAt = true }: { scope: ReplyTarget["scope"]; openid: string; sender: string; msgId: string; isAt?: boolean },
   ctx: CommandContext,
 ): Promise<CommandOutcome> {
   // 群里必须 @机器人才能唤起回复，content 因此带 <@id> 前缀；先剥离再判命令，
@@ -187,6 +191,11 @@ export async function runCommand(
   };
 
   // 功能插件关闭时，对应命令既不出现在 /help 里也不能执行。
+  if (scope === "group" && !isAt && !GROUP_NO_AT_COMMANDS.has(cmd)) {
+    // 写命令群内未 @：不执行也不回 AI（防静默触发 /perm /广播 /定时 等）；/help /status 仍可直用。
+    await reply(T("group.commandNeedsAt"));
+    return { handled: true };
+  }
   const requiredFeature = commandFeature(cmd);
   if (requiredFeature && ctx.hasFeature && !ctx.hasFeature(requiredFeature)) {
     await reply(T("cmd.featureDisabled"));
@@ -228,11 +237,14 @@ export async function runCommand(
         ctx.state.chatSession.delete(chatKey);
         if (config.hideInDshChat) ctx.chatVisibility?.hide(boundId);
       }
+      if (scope === "group") ctx.directChat?.clear(chatKey);
       if (config.chatMode === "direct") {
         ctx.directChat?.clear(chatKey);
         await reply(T("session.directCleared"));
       } else if (boundId) {
         await reply(T("session.unbound", boundId.slice(0, 8)));
+      } else if (scope === "group") {
+        await reply(T("session.directCleared"));
       } else {
         await reply(T("session.none"));
       }
@@ -390,6 +402,10 @@ export async function runCommand(
       const modePrefixed = parseMode(restNoWd);
       const mode = modePrefixed.mode;
       const body = modePrefixed.rest;
+      if (mode === "tool" && (!config.toolCommandEnabled || !isPermissionAdmin(config.permissionAdmins, sender))) {
+        await reply(T("schedule.toolDisabled"));
+        return { handled: true };
+      }
 
       // 时间段前缀：早|上午|中午|下午|晚|晚上 → 24 小时制小时偏移
       const parseClock = (input: string): { time?: string; rest: string } => {
@@ -560,6 +576,10 @@ export async function runCommand(
 
     case "/广播":
     case "/broadcast": {
+      if (scope !== "c2c" || !isPermissionAdmin(config.permissionAdmins, sender)) {
+        await reply(T("broadcast.forbidden"));
+        return { handled: true };
+      }
       if (!arg) {
         await reply(T("broadcast.usage"));
         return { handled: true };
@@ -630,8 +650,7 @@ export async function runCommand(
     }
     case "/perm":
     case "/权限": {
-      // 默认权限自助管理：view 任何人可读；set/clear 受 permissionAdmins 约束
-      // （名单为空=不设限，任何人可改；"*"=全部）。
+      // 默认权限自助管理：view 任何人可读；set/clear 仅限单聊且 permissionAdmins 非空命中（fail closed）。
       const isAdmin = isPermissionAdmin(config.permissionAdmins, sender);
       const parts = arg.split(/\s+/);
       const sub = (parts[0] ?? "").toLowerCase();
@@ -640,6 +659,10 @@ export async function runCommand(
         const current = await readDefault(ctx.appId);
         await reply(current ? `${T("perm.current")}\n\n${current}` : T("perm.none"));
       } else if (sub === "set") {
+        if (scope !== "c2c") {
+          await reply(T("perm.c2cOnly"));
+          return { handled: true };
+        }
         if (!isAdmin) {
           await reply(T("perm.adminOnlySet"));
           return { handled: true };
@@ -651,6 +674,10 @@ export async function runCommand(
         await writeDefault(ctx.appId, rest);
         await reply(T("perm.saved"));
       } else if (sub === "clear") {
+        if (scope !== "c2c") {
+          await reply(T("perm.c2cOnly"));
+          return { handled: true };
+        }
         if (!isAdmin) {
           await reply(T("perm.adminOnlyClear"));
           return { handled: true };

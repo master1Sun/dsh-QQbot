@@ -22,6 +22,7 @@ import { saveArchivedMedia, saveArchivedLocalMedia, mediaModeAllows, maxBytesFor
 import type { AiOpsService } from "../ai-ops/service.js";
 import type { AiEntity, AiScope } from "../ai-ops/catalog.js";
 import { describeApi, findApiEntries, matchExecutableApi, type ApiMethod } from "../ai-ops/api-catalog.js";
+import { isPermissionAdmin } from "../infra/permissions.js";
 
 export interface QqbotToolsContext {
   /** 多机器人运行时：按会话反查来源机器人（各自独立的状态 / 客户端）。 */
@@ -59,10 +60,10 @@ function describeEntry(entry: ScheduleEntry, index: number): Record<string, unkn
     ...(entry.weekdays?.length ? { weekdays: entry.weekdays } : {}),
     ...(entry.mode === "tool"
       ? {
-          command: entry.command ?? "",
+          command: maskCommandSecrets(entry.command ?? ""),
           ...(entry.cwd ? { cwd: entry.cwd } : {}),
           ...(entry.timeoutMs ? { timeoutMs: entry.timeoutMs } : {}),
-          ...(entry.env ? { env: entry.env } : {}),
+          ...(entry.env ? { env: Object.fromEntries(Object.keys(entry.env).map((k) => [k, "***"])) } : {}),
           resultMode: entry.resultMode ?? "raw",
           ...(entry.parsePrompt ? { parsePrompt: entry.parsePrompt } : {}),
           gate: entry.gate ?? "always",
@@ -82,6 +83,11 @@ function describeEntry(entry: ScheduleEntry, index: number): Record<string, unkn
     ...(entry.lastSkipAt ? { lastSkipAt: entry.lastSkipAt, lastSkipReason: entry.lastSkipReason ?? "" } : {}),
     lastError: entry.lastError ?? null,
   };
+}
+
+/** 命令字符串中的凭据参数打码，避免经列表工具泄漏进模型上下文再被发进群。 */
+function maskCommandSecrets(command: string): string {
+  return command.replace(/(--?(?:token|key|api[-_]?key|password|secret|auth)[\s=:]+)\S+/gi, "$1***");
 }
 
 function textResult(value: unknown): ContentBlock[] {
@@ -106,7 +112,7 @@ async function guardMediaSource(
     }
     if (source.localPath) {
       await assertLocalMediaPath(source.localPath, {
-        localPathWhitelist: bot.config.localPathWhitelist,
+        localPathWhitelist: true,
         allowedRoots: defaultAllowedRoots(bot.config.workspacePath),
         logger,
       });
@@ -158,6 +164,8 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
     state: BotState;
     scope: "group" | "c2c";
     openid: string;
+    bot: BotRuntime;
+    sender: string;
   } => {
     const sessionId = typeof exec.agent?.id === "string" ? exec.agent.id : "";
     const bot = sessionId ? bots.findBySession(sessionId) : undefined;
@@ -168,7 +176,19 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
     if (!chat) {
       throw new Error("当前会话绑定的 QQ 聊天已失效：请用户在群里重新发一条消息。");
     }
-    return { appId: bot.appId, state: bot.state, ...chat };
+    const sender = bot.state.recordBySession.get(sessionId)?.sender
+      ?? (chat.scope === "c2c" ? chat.openid : "");
+    return { appId: bot.appId, state: bot.state, ...chat, bot, sender };
+  };
+
+  const assertToolModeAllowed = (chat: { bot: BotRuntime; sender: string }): string | null => {
+    if (!chat.bot.config.toolCommandEnabled) {
+      return "定时任务 tool 模式（本机命令执行）默认关闭，请先在设置页开启 toolCommandEnabled。";
+    }
+    if (!isPermissionAdmin(chat.bot.config.permissionAdmins, chat.sender)) {
+      return "tool 模式定时任务仅限权限管理员（permissionAdmins 名单内）创建或修改。";
+    }
+    return null;
   };
 
   /** 聊天里没有设置页那种「已加载成员表」，这里按当前聊天上下文自动拉一份极简实体表。 */
@@ -322,6 +342,10 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
           resultMode?: string; parsePrompt?: string; gate?: string;
           goal?: string; notifyWhen?: string; verify?: boolean;
         };
+        if (a.mode === "tool") {
+          const denied = assertToolModeAllowed(requireBot(exec));
+          if (denied) return { ok: false, error: denied };
+        }
         const result = await store.add({
           scope,
           openid,
@@ -409,6 +433,10 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         const mine = store.listForChat(scope, openid);
         const target = mine[index - 1];
         if (!target) return { ok: false, error: `未找到该定时消息（序号 1-${mine.length}）` };
+        if (a.enabled && target.mode === "tool") {
+          const denied = assertToolModeAllowed(requireBot(exec));
+          if (denied) return { ok: false, error: denied };
+        }
         const result = await store.setEnabled(target.id, a.enabled);
         if (!result.ok) return { ok: false, error: result.error };
         logger.info(`[dsh-qqbot] AI ${a.enabled ? "启用" : "禁用"}定时任务 → ${scope}:${openid}（机器人 ${appId}）`);
@@ -469,6 +497,10 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         const mine = store.listForChat(scope, openid);
         const target = mine[index - 1];
         if (!target) return { ok: false, error: `未找到该定时消息（序号 1-${mine.length}）` };
+        if (target.mode === "tool" || a.mode === "tool") {
+          const denied = assertToolModeAllowed(requireBot(exec));
+          if (denied) return { ok: false, error: denied };
+        }
         // 仅透传显式给出的字段（undefined 交给 Store.add 保留原值）。
         const patch: Record<string, unknown> = { id: target.id };
         for (const key of [
@@ -498,13 +530,10 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
       },
       output: OBJECT_OUTPUT,
       async execute(args: unknown, exec: ToolRunContext) {
-        const { appId, state, scope, openid } = requireBot(exec);
-        const bot = bots.get(appId);
-        if (!bot) return { ok: false, error: "来源机器人已不可用" };
-        const content = sanitizeOutgoingText(String((args as { content?: unknown }).content ?? "").trim());
+        const { appId, scope, openid, bot } = requireBot(exec);
+        const content = sanitizeOutgoingText(String((args as { content?: unknown }).content ?? "").trim(), { enabled: bot.config.sanitizeReplies });
         if (!content) return { ok: false, error: "content 不能为空" };
-        await bot.client.sendText({ scope, openid }, content);
-        state.counters.proactive += 1;
+        await bot.proactiveSend(() => bot.client.sendText({ scope, openid }, content));
         logger.info(`[dsh-qqbot] AI 主动发送消息（机器人 ${appId}）→ ${scope}:${openid}`);
         return { ok: true, sent: true };
       },
@@ -535,8 +564,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         if (!source) return { ok: false, error: "url 与 localPath 必须提供其一" };
         const blocked = await guardMediaSource(source, bot, logger);
         if (blocked) return { ok: false, error: blocked };
-        await bot.client.sendImage({ scope, openid }, source, { content: a.content });
-        bot.state.counters.proactive += 1;
+        await bot.proactiveSend(() => bot.client.sendImage({ scope, openid }, source, { content: a.content }));
         logger.info(`[dsh-qqbot] AI 发送图片（机器人 ${appId}）→ ${scope}:${openid}`);
         // 归档：把发出的图片落地保存，设置页的归档弹窗才能显示缩略图。
         void archiveOutboundMedia(bot, scope, openid, source, "image", a.content);
@@ -570,8 +598,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         if (!source) return { ok: false, error: "url 与 localPath 必须提供其一" };
         const blocked = await guardMediaSource(source, bot, logger);
         if (blocked) return { ok: false, error: blocked };
-        await bot.client.sendFile({ scope, openid }, source, { fileName: a.fileName, content: a.content });
-        bot.state.counters.proactive += 1;
+        await bot.proactiveSend(() => bot.client.sendFile({ scope, openid }, source, { fileName: a.fileName, content: a.content }));
         logger.info(`[dsh-qqbot] AI 发送文件（机器人 ${appId}）→ ${scope}:${openid}`);
         // 归档：文件落地保存（受「归档媒体保存」设置控制）。
         void archiveOutboundMedia(bot, scope, openid, source, "file", a.content);
@@ -603,8 +630,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         if (!source) return { ok: false, error: "url 与 localPath 必须提供其一" };
         const blocked = await guardMediaSource(source, bot, logger);
         if (blocked) return { ok: false, error: blocked };
-        await bot.client.sendVoice({ scope, openid }, source);
-        bot.state.counters.proactive += 1;
+        await bot.proactiveSend(() => bot.client.sendVoice({ scope, openid }, source));
         logger.info(`[dsh-qqbot] AI 发送语音（机器人 ${appId}）→ ${scope}:${openid}`);
         return { ok: true, sent: true };
       },
@@ -642,12 +668,18 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         const a = args as { title?: string; description?: string; timeoutSeconds?: number };
         const title = String(a.title ?? "").trim();
         if (!title) return { ok: false, error: "title 不能为空" };
+        const admins = Array.isArray(bot.config.permissionAdmins) ? bot.config.permissionAdmins : [];
+        if (chat.scope === "group" && admins.length === 0) {
+          return { ok: false, error: "群聊工具审批需要先在 permissionAdmins 配置权限管理员（默认不开放群按钮审批）。" };
+        }
         const decision = await bot.approvals.request({ scope: chat.scope, openid: chat.openid }, {
           title,
           description: a.description ? String(a.description) : undefined,
           timeoutSeconds: a.timeoutSeconds,
+          requester: chat.scope === "c2c" ? chat.openid : "",
+          allowedOpenids: chat.scope === "group" ? admins : [],
+          locale: bot.config.replyLocale === "en" ? "en" : "zh",
         });
-        bot.state.counters.proactive += 1;
         logger.info(`[dsh-qqbot] AI 审批请求「${title.slice(0, 40)}」→ ${decision}（机器人 ${bot.appId}）`);
         return { ok: true, decision, approved: decision === "allow" };
       },
@@ -714,6 +746,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         }
         const out = await aiOps.chat({
           appId: chat.appId,
+          operator: chat.sender,
           scope,
           text: instruction,
           groupOpenid: scope === "group" ? chat.openid : "",
@@ -807,6 +840,9 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         if (template.includes("{channel_id}") && !channelId) throw new Error("该接口需要 channelId（子频道 ID）。");
         const bot = bots.get(chat.appId);
         if (!bot) throw new Error("机器人运行时不可用，请稍后重试。");
+        if (method !== "GET" && !isPermissionAdmin(bot.config.permissionAdmins, chat.sender)) {
+          throw new Error("调用写接口（非 GET）仅限权限管理员（permissionAdmins）执行。");
+        }
         const params = (a.params && typeof a.params === "object" ? a.params : {}) as Record<string, unknown>;
         const placeholders: Record<string, string> = {
           ...matched.values,

@@ -4,14 +4,24 @@
  * 从 platform-tools.tsx 抽出，无 React 状态依赖，供主组件与其子组件共用。
  * 纯搬运：行为与文案 key 保持不变。
  */
-import { t } from "../i18n/index.js";
+import { getLocale, t } from "../i18n/index.js";
 import { isCommandEnabled } from "../../shared/command-features.js";
+import { QQ_ERROR_HINTS, extractQqErrorCode } from "../../shared/qq-error.js";
 
 /** 把已知平台错误码翻译成可操作的中文/英文提示，其余原样返回。 */
 export function friendlyError(message: string): string {
-  if (/40034105|主动消息失败|proactive message.*denied/i.test(message)) return t("pt.errProactiveDenied");
-  if (/40034141|40034004|图片转存失败|富媒体信息转存失败/i.test(message)) return t("pt.errImageTransfer");
   if (/unknown endpoint/i.test(message)) return t("pt.errHostRestart");
+  const code = extractQqErrorCode(message);
+  const hint = code ? QQ_ERROR_HINTS[code] : undefined;
+  if (hint) {
+    if (code === "40034105" && /主动消息失败|proactive message.*denied/i.test(message)) return t("pt.errProactiveDenied");
+    if (code === "40034141" || code === "40034004") {
+      if (/图片转存失败|富媒体信息转存失败/.test(message)) return t("pt.errImageTransfer");
+    }
+    return `${getLocale() === "en" ? hint.en : hint.zh} (${code})`;
+  }
+  if (/主动消息失败|proactive message.*denied/i.test(message)) return t("pt.errProactiveDenied");
+  if (/图片转存失败|富媒体信息转存失败/i.test(message)) return t("pt.errImageTransfer");
   return message;
 }
 

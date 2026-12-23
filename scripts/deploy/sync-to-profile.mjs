@@ -29,17 +29,18 @@ for (const profile of ["web", "desktop"]) {
   for (const item of ["lib", "locale", "cordis.patch.yml", "package.json"]) {
     await cp(join(root, item), join(dest, item), { recursive: true, force: true });
   }
-  // 功能插件包：每个功能是独立包，作为 @sunjuntao/dsh-qqbot-<feature> 落在 profile 的 node_modules，
-  // 同时保留 dsh-qqbot/plugins/ 下的副本（小鲸鱼挂件按子路径加载）。
+  // 功能插件包：主包内保留 plugins/，同时按裸包名同步到 profile/node_modules，
+  // 与 npm 安装时 file: 依赖生成的链接一致（DSH 客户端模块扫描要求裸包名）。
   let syncedFeatures = 0;
   try {
     const built = await readdir(join(root, "plugins"), { withFileTypes: true });
+    await rm(join(dest, "plugins"), { recursive: true, force: true });
     await cp(join(root, "plugins"), join(dest, "plugins"), { recursive: true, force: true });
     for (const entry of built) {
-      if (!entry.isDirectory() || entry.name === "whale") continue;
-      const src = join(root, "plugins", entry.name);
-      const meta = JSON.parse(await readFile(join(src, "package.json"), "utf8"));
-      await cp(src, join(profileNodeModules, ...meta.name.split("/")), { recursive: true, force: true });
+      if (!entry.isDirectory()) continue;
+      const bareDir = join(profileNodeModules, "@sunjuntao", `dsh-qqbot-${entry.name}`);
+      await rm(bareDir, { recursive: true, force: true });
+      await cp(join(root, "plugins", entry.name), bareDir, { recursive: true, force: true });
       syncedFeatures++;
     }
   } catch { /* 未 build 时跳过 */ }
@@ -47,5 +48,5 @@ for (const profile of ["web", "desktop"]) {
   if (hasSilk) {
     await cp(silkSource, join(profileNodeModules, "silk-wasm"), { recursive: true, force: true });
   }
-  console.log(`sync-to-profile: -> ${dest} + ${syncedFeatures} 个独立功能包${hasSilk ? "（含 silk-wasm）" : "（无 silk-wasm）"}`);
+  console.log(`sync-to-profile: -> ${dest} + ${syncedFeatures} 个裸包名功能包${hasSilk ? "（含 silk-wasm）" : "（无 silk-wasm）"}`);
 }

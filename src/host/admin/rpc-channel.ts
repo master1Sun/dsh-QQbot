@@ -11,7 +11,7 @@
  * 框架自己挂 `/api` 时走的是
  * `ctx.inject(["webServer"], (webCtx) => webCtx.effect(() => webCtx.webServer.register(route)))`，
  * 本文件按同样方式自行注册 prefix 路由，并复刻 `rpcFetchHandler` 的报文校验与
- * `/api` 那层的浏览器鉴权栅栏（Host/Origin 检查 + 会话认证），保证行为等价。
+ * 鉴权由 webServer 默认的 auth="required" 统一保证（与 `/api` 一致，fail closed）。
  */
 import type { WebRoute, WebUpgradeRoute } from "@deepseek-ai/dsh-host-webserver";
 
@@ -63,18 +63,11 @@ function failure(rpcId: string, code: string, message: string): Response {
   return serverResponse(rpcId, { ok: false, error: { code, message, details: {} } });
 }
 
-/** 浏览器鉴权栅栏（来自 connection service）：拒绝不受信来源与未认证会话。 */
-export interface RpcFence {
-  requestRejection(request: { readonly headers: Readonly<Record<string, string | readonly string[] | undefined>> }): 401 | 403 | undefined;
-}
-
 export interface RpcChannelOptions {
   /** 插件的 context：必须已 inject `webServer`（本文件会用它开 inject 子作用域）。 */
   ctx: {
     inject(names: readonly string[], callback: (subCtx: unknown) => unknown): unknown;
   };
-  /** 鉴权栅栏；拿不到时退化为不校验。 */
-  fence?: RpcFence;
   /** RPC 分发：endpoint → 结果。 */
   dispatch(endpoint: string, payload: Record<string, unknown>): Promise<unknown>;
   /**
@@ -105,7 +98,7 @@ async function readRawBody(req: import("node:http").IncomingMessage): Promise<Bu
  * 的子作用域里 `webServer` 才可解析（框架挂 `/api` 也是同一写法）。
  * 卸载由该 inject 作用域的生命周期负责。
  */
-export function registerRpcChannel({ ctx, fence, dispatch, onWsUpgrade }: RpcChannelOptions): void {
+export function registerRpcChannel({ ctx, dispatch, onWsUpgrade }: RpcChannelOptions): void {
   ctx.inject(["webServer"], (webCtxUnknown) => {
     const webCtx = webCtxUnknown as {
       webServer: {
@@ -118,20 +111,6 @@ export function registerRpcChannel({ ctx, fence, dispatch, onWsUpgrade }: RpcCha
       kind: "prefix",
       path: RPC_CHANNEL,
       handler: async (req, res) => {
-        // 鉴权栅栏在分发之前执行，行为与 dsh `/api` 一致。
-        if (fence) {
-          try {
-            const rejection = fence.requestRejection({ headers: req.headers as Readonly<Record<string, string | string[] | undefined>> });
-            if (rejection !== undefined) {
-              res.writeHead(rejection);
-              res.end(rejection === 401 ? "unauthorized" : "forbidden");
-              return;
-            }
-          } catch {
-            // 栅栏自身异常不应阻断本插件通道。
-          }
-        }
-
         const endpoint = endpointFromPath(RPC_CHANNEL, new URL(req.url ?? "/", "http://localhost").pathname);
         const method = (req.method ?? "GET").toUpperCase();
         if (method !== "POST" || endpoint === undefined) {
@@ -185,17 +164,6 @@ export function registerRpcChannel({ ctx, fence, dispatch, onWsUpgrade }: RpcCha
     const upgradeRoute: WebUpgradeRoute = {
       path: `${RPC_CHANNEL}/events`,
       handler: (req, socket, head) => {
-        if (fence) {
-          try {
-            const rejection = fence.requestRejection({ headers: req.headers as Readonly<Record<string, string | string[] | undefined>> });
-            if (rejection !== undefined) {
-              rejectUpgrade(socket, rejection);
-              return;
-            }
-          } catch {
-            // 栅栏自身异常不应阻断本插件通道。
-          }
-        }
         onWsUpgrade(req, socket, head);
       },
     };
@@ -209,15 +177,6 @@ export function registerRpcChannel({ ctx, fence, dispatch, onWsUpgrade }: RpcCha
       }
     }, `dsh-qqbot: ${RPC_CHANNEL} events websocket`);
   });
-}
-
-/** 在 upgrade 阶段的裸 socket 上写一个极简 HTTP 拒绝响应后断开。 */
-function rejectUpgrade(socket: import("node:stream").Duplex, status: 401 | 403): void {
-  const text = status === 401 ? "Unauthorized" : "Forbidden";
-  try {
-    socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-  } catch { /* 对端已断开 */ }
-  socket.destroy();
 }
 
 async function writeJson(res: import("node:http").ServerResponse, response: Response): Promise<void> {

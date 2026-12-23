@@ -88,6 +88,9 @@ function noticeMarkdown(params: {
 }
 
 export class ModerationService {
+  readonly #adminWarnAt = new Map<string, number>();
+  readonly #modelFailCount = new Map<string, number>();
+
   readonly store = new ModerationStore();
   readonly #deps: ModerateDeps;
   readonly #logger: Pick<Console, "info" | "warn" | "error">;
@@ -270,8 +273,24 @@ export class ModerationService {
     if (sender && cfg.whitelist.includes(sender)) return noop;
     if (bot.selfOpenids.get(groupId) === sender) return noop; // 机器人自己发的
 
-    // 管理员权限：没权限直接跳过（也省模型调用）。
-    if (!await this.#isAdmin(bot, groupId)) return noop;
+    // 管理员权限：没权限直接跳过（也省模型调用），但每小时写一条日志到执行记录，避免「开关绿着却静默空转」。
+    if (!await this.#isAdmin(bot, groupId)) {
+      const now = Date.now();
+      const last = this.#adminWarnAt.get(`${bot.appId}:${groupId}`) ?? 0;
+      if (now - last > 3600_000) {
+        this.#adminWarnAt.set(`${bot.appId}:${groupId}`, now);
+        bot.state.counters.errors += 1;
+        this.#logger.warn(`[dsh-qqbot] AI 群规审核已开启但机器人非群管理员，审核暂停：群 ${groupId.slice(0, 8)}…`);
+        try {
+          await this.store.appendLog({
+            at: new Date().toISOString(), appId: bot.appId, groupId, sender: "", senderName: "",
+            content: "", level: "none", reason: "机器人无管理员权限，审核已暂停（需恢复群管理员身份）",
+            category: "system", minutes: 0, baseMinutes: 0, strikeCount: 0, escalated: false, source: "local",
+          } as Parameters<typeof this.store.appendLog>[0]);
+        } catch { /* 日志落盘失败忽略 */ }
+      }
+      return noop;
+    }
 
     // 本地能确定的违规直接处置，不调模型（省 token）；拿不准的才走下面的 AI 审核。
     const local = this.#localVerdict(content, cfg);
@@ -284,6 +303,9 @@ export class ModerationService {
       verdict = await moderateMessage(this.#deps, bot.appId, content, cfg, context);
     } catch (error) {
       this.#logger.warn("[dsh-qqbot] AI 审核模型调用失败:", error instanceof Error ? error.message : error);
+      bot.state.counters.errors += 1;
+      const fKey = `${bot.appId}:${groupId}`;
+      this.#modelFailCount.set(fKey, (this.#modelFailCount.get(fKey) ?? 0) + 1);
       return noop;
     }
     if (verdict.level === "none") return noop;
@@ -367,7 +389,7 @@ export class ModerationService {
         escalateOn: cfg.escalateEnabled,
       });
       try {
-        await bot.client.sendMarkdown({ scope: "group", openid: groupId }, notice);
+        await bot.proactiveSend(() => bot.client.sendMarkdown({ scope: "group", openid: groupId }, notice));
       } catch (error) {
         log.noticeError = error instanceof Error ? error.message : String(error);
         this.#logger.warn("[dsh-qqbot] AI 审核 @ 通知发送失败:", log.noticeError);

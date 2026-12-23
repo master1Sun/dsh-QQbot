@@ -463,6 +463,19 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
    * 链在后台运行（不 await），agent 继续执行后续步骤，用户不必等整个 turn 结束。
    */
   const sendChains = new Map<string, Promise<void>>();
+  /** 看门狗：任何单次发送超时后强制放行后续队列，避免一次挂起卡死整个会话。 */
+  const withWatchdog = (work: Promise<void>, ms: number, label: string): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        logger.error(`[dsh-qqbot] ${label}（${Math.round(ms / 1000)}s），看门狗释放发送链`);
+        resolve();
+      }, ms);
+      timer.unref?.();
+      work.then(
+        () => { clearTimeout(timer); resolve(); },
+        (error) => { clearTimeout(timer); resolve(); void error; },
+      );
+    });
   const enqueueSend = (
     bot: BotRuntime,
     sessionId: string,
@@ -472,7 +485,7 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
   ): void => {
     const previous = sendChains.get(sessionId) ?? Promise.resolve();
     const next = previous
-      .then(() => send(bot, sessionId, text, recordOverride, opts))
+      .then(() => withWatchdog(send(bot, sessionId, text, recordOverride, opts), 90_000, `回复发送超时 chat=${sessionId}`))
       .catch((error) => {
         logger.error("[dsh-qqbot] 回复发送失败（发送链）:", error);
       })
@@ -503,12 +516,20 @@ export function installReplyPump(ctx: unknown, { bots, outbox, quota, logger, on
       });
     sendChains.set(sessionId, slot);
     let released = false;
+    const doRelease = release;
+    const watchdog = setTimeout(() => {
+      if (released) return;
+      logger.error(`[dsh-qqbot] 流式回复槽位超时未释放，看门狗强制释放 session=${sessionId}`);
+      doRelease();
+    }, 120_000);
+    watchdog.unref?.();
     return {
       gate,
       release: () => {
         if (released) return;
         released = true;
-        release();
+        clearTimeout(watchdog);
+        doRelease();
       },
     };
   };

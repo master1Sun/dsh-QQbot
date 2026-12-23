@@ -20,6 +20,7 @@ import { UserProfileStore } from "./messaging/user-profile.js";
 import { DmNameStore } from "./infra/dm-names.js";
 import { TypingKeeper } from "./messaging/typing.js";
 import { ApprovalManager } from "./messaging/approval.js";
+import type { QuotaTracker } from "./infra/quota.js";
 import { UserQuestionBridge } from "./messaging/user-question.js";
 import { QqApiClient } from "./qq/api.js";
 import { QqWsSource, type WsStatus } from "./qq/ws.js";
@@ -42,6 +43,8 @@ export interface BotRuntime {
   valueFilterState: ReturnType<typeof createValueFilterState>;
   client: QqApiClient;
   ws: QqWsSource;
+  /** 主动消息统一入口：扣配额 → 执行发送 → 计数（失败自动退额）。useQuota=false 仅限测试/预扣场景。 */
+  proactiveSend<T>(send: () => Promise<T>, options?: { useQuota?: boolean }): Promise<T>;
   /** 单聊「正在输入」状态保持器（typingIndicator 开启时随会话处理启停）。 */
   typing: TypingKeeper;
   /** 按钮审批管理器：qqbot_request_approval 工具发按钮消息等点击，INTERACTION_CREATE 回调唤醒。 */
@@ -89,6 +92,8 @@ export interface BotRuntimeManagerOptions {
   onEvent: (bot: BotRuntime, eventType: string, payload: QqEnvelope, deliveryId: string) => void;
   /** 归档功能块开关：关闭「消息归档」后不再落盘新的收发记录。 */
   archiveEnabled?: () => boolean;
+  /** 主动消息每日配额（注入后主动发送统一受控）。 */
+  quota?: QuotaTracker;
   /** 原始网关事件出口（成员进出/表情/好友等），由 index.ts 分派给事件处理器。 */
   onRawEvent?: (bot: BotRuntime, eventType: string, data: unknown) => void;
   /** 频道 READY 事件（含频道侧 bot user id），用于评论@识别。 */
@@ -293,14 +298,23 @@ export class BotRuntimeManager {
     // 已删除的机器人：断开并从表里移除。
     for (const [appId, bot] of [...this.#bots]) {
       if (seen.has(appId)) continue;
-      bot.typing.stopAll();
-      bot.approvals.dispose();
-      bot.questions.dispose();
+      this.#disposeBotLocals(bot);
       await bot.ws.stop();
       this.#bots.delete(appId);
       this.#options.logger.info(`[dsh-qqbot] 机器人 ${appId} 已移除，连接已断开`);
     }
     this.#notifyChanged();
+  }
+
+  #disposeBotLocals(bot: BotRuntime): void {
+    bot.typing.stopAll();
+    bot.approvals.dispose();
+    bot.questions.dispose();
+    bot.dmNames?.stop();
+    bot.profileStore?.stopFor(bot.appId);
+    for (const [k, v] of this.#deliveryOwner) if (v === bot.appId) this.#deliveryOwner.delete(k);
+    for (const [k, v] of this.#sessionOwner) if (v === bot.appId) this.#sessionOwner.delete(k);
+    this.#statsSaved.delete(bot.appId);
   }
 
   #buildConfig(stored: StoredBot, secret: string): QqbotConfig {
@@ -340,6 +354,7 @@ export class BotRuntimeManager {
       archiver: undefined as unknown as Archiver,
       refIndex: undefined as unknown as RefIndex,
       selfStore: undefined as unknown as SelfOpenidStore,
+      proactiveSend: undefined as unknown as BotRuntime["proactiveSend"],
     };
     bot.client = new QqApiClient({
       getCredentials: () => ({ appId: bot.appId, appSecret: bot.appSecret }),
@@ -349,7 +364,11 @@ export class BotRuntimeManager {
       getSdk: () => bot.ws.sdk,
     });
     bot.typing = new TypingKeeper(bot.client, this.#options.logger);
-    bot.approvals = new ApprovalManager(bot.client, this.#options.logger);
+    bot.approvals = new ApprovalManager(bot.client, this.#options.logger, {
+      consume: () => this.#options.quota ? this.#options.quota.tryConsume(1, bot.appId) : Promise.resolve(true),
+      refund: () => this.#options.quota ? this.#options.quota.refund(1, bot.appId) : Promise.resolve(),
+      onSent: () => { bot.state.counters.proactive += 1; },
+    });
     bot.questions = new UserQuestionBridge(bot.client, this.#options.logger);
     bot.archiver = new Archiver(
       () => bot.config.archiveEnabled && (this.#options.archiveEnabled?.() ?? true),
@@ -398,6 +417,23 @@ export class BotRuntimeManager {
         this.#notifyChanged();
       },
     });
+    bot.proactiveSend = async <T>(send: () => Promise<T>, options?: { useQuota?: boolean }): Promise<T> => {
+      const useQuota = options?.useQuota ?? true;
+      const q = this.#options.quota;
+      if (useQuota && q && !(await q.tryConsume(1, bot.appId))) {
+        throw new Error(bot.config.replyLocale === "en"
+          ? "Daily proactive message quota exhausted (quotaPerDay); raise it in settings or try tomorrow."
+          : "今日主动消息配额已用尽（quotaPerDay），可在设置中调高额度或明日再试");
+      }
+      try {
+        const result = await send();
+        bot.state.counters.proactive += 1;
+        return result;
+      } catch (error) {
+        if (useQuota && q) await q.refund(1, bot.appId).catch(() => undefined);
+        throw error;
+      }
+    };
     return bot;
   }
 
@@ -477,9 +513,7 @@ export class BotRuntimeManager {
       this.#statsTimer = null;
     }
     for (const bot of this.#bots.values()) {
-      bot.typing.stopAll();
-      bot.approvals.dispose();
-      bot.questions.dispose();
+      this.#disposeBotLocals(bot);
       await bot.ws.stop();
     }
     this.#bots.clear();

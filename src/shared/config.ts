@@ -140,7 +140,7 @@ export interface QqbotConfig {
   quoteReply: "off" | "at" | "all";
   /** 入站引用上下文注入模型的被引用原文字数上限（超长截断）。 */
   quoteMaxChars: number;
-  /** 群全量消息价值回复总开关。 */
+  /** 群全量消息直连回复开关：开启全量直连，关闭按价值过滤。 */
   groupFullReply: boolean;
   /** 价值评分阈值（0–10）。 */
   valueThreshold: number;
@@ -223,6 +223,8 @@ export interface QqbotConfig {
   ssrfGuard: boolean;
   /** 本地路径白名单：qqbot_send_* 工具只能发送工作区/插件数据目录内的文件。 */
   localPathWhitelist: boolean;
+  /** 定时任务 tool 模式（在本机执行命令）：默认关闭，需在设置页显式开启。 */
+  toolCommandEnabled: boolean;
   /** 「对话权限」注入：把 _default.md 包成指令块注入 prompt 顶部（openclaw 风格）。 */
   permissionInjection: boolean;
   /** 权限管理员 openid 白名单：空 = 不设限（任何人可改默认权限）；配了则仅名单内可改，"*" = 全部。 */
@@ -352,6 +354,27 @@ export function configForGroup(config: QqbotConfig, groupOpenid: string): QqbotC
   return { ...config, ...override };
 }
 
+/** 本条消息的回复模式：群消息按群直连优先，否则 @ 走 agent、非 @ 走直连；单聊沿用配置。 */
+export function resolveMessageChatMode(
+  config: QqbotConfig,
+  scope: "group" | "c2c",
+  groupOpenid: string,
+  isAt: boolean,
+): "agent" | "direct" {
+  if (scope !== "group") return config.chatMode;
+  if (groupOpenid && config.groupOverrides?.[groupOpenid]?.chatMode === "direct") return "direct";
+  return isAt ? "agent" : "direct";
+}
+
+/** 非 @ 群消息是否绕过价值过滤与冷却。 */
+export function bypassGroupReplyGate(args: {
+  groupPluginOn: boolean;
+  groupFullReply: boolean;
+  isAt: boolean;
+}): boolean {
+  return !args.isAt && (!args.groupPluginOn || args.groupFullReply);
+}
+
 export interface ConfigOverrides {
   /** cordis entry 传入的显式配置（最高优先级，只取非空值）。 */
   entry?: Partial<QqbotConfig>;
@@ -452,7 +475,8 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     sanitizeReplies: boolOr(pick("sanitizeReplies"), true),
     forceVerifyImage: boolOr(pick("forceVerifyImage"), false),
     ssrfGuard: boolOr(pick("ssrfGuard"), true),
-    localPathWhitelist: boolOr(pick("localPathWhitelist"), false),
+    localPathWhitelist: boolOr(pick("localPathWhitelist"), true),
+    toolCommandEnabled: boolOr(pick("toolCommandEnabled"), false),
     permissionInjection: boolOr(pick("permissionInjection"), true),
     permissionAdmins: listOr(pick("permissionAdmins"), []),
     groupOverrides: resolveGroupOverrides(pick("groupOverrides")),

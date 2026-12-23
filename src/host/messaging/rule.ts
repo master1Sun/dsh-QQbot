@@ -26,7 +26,7 @@ import type { ChatMemoryStore } from "../infra/memory.js";
 import type { ChatVisibility } from "../infra/chat-visibility.js";
 import type { createDirectChat } from "./direct-chat.js";
 import type { QqbotConfig } from "../../shared/config.js";
-import { configForGroup } from "../../shared/config.js";
+import { bypassGroupReplyGate, configForGroup, resolveMessageChatMode } from "../../shared/config.js";
 import { shanghaiDay, shanghaiHourKey } from "../../shared/time.js";
 import type { ModerationService } from "../moderation/service.js";
 import type { ModerationContext } from "../moderation/moderate.js";
@@ -196,7 +196,7 @@ function quoteInfoOf(
     : null);
   if (!quoted) return { context: null, attachments: [] };
   return {
-    context: quoted.content.trim() || quoted.attachments.length > 0 ? formatQuoteContext(quoted) : null,
+    context: quoted.content.trim() || quoted.attachments.length > 0 ? formatQuoteContext(quoted, bot.config.quoteMaxChars) : null,
     attachments: quoted.attachments,
   };
 }
@@ -223,6 +223,7 @@ async function transcribeViaEndpoint(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ url }),
+      signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = (await res.json()) as { text?: unknown; data?: { text?: unknown } };
@@ -715,39 +716,37 @@ export function createQqRule({
         // 去重登记：QQ 对 @ 消息会同时推送 GROUP_MESSAGE_CREATE 与 GROUP_AT_MESSAGE_CREATE
         // 两个事件，不登记指纹就会回复两条；命令在去重之后立即处理。
         if (!markSeen(state, delivery.deliveryId)) return null;
-        if (!markIncoming(state, target.openid, sender, content)) return null;
-        // 命令最先处理（/help /new /stop 等）：即使「回复全部消息」关闭，群里显式命令也直接
-        // 执行并反馈，不进价值过滤、不进 AI 会话。
-        const command = await runCommand(
-          content,
-          { scope: target.scope, openid: target.openid, sender, msgId: payload.id ?? "" },
-          commandCtx,
-        );
-        if (command.handled) return null;
-        // @ 机器人 → 跳过价值过滤，直接回复（并允许使用工具）。
-        // 判定次序：① mentions 带 bot/is_you 标记（最可靠，平台原生字段）；② 已学习
-        // 本 bot 在该群的自身 openid（AT 事件 content 首个 <@id> 或库内历史回填）
-        // → content 中 @ 该 id 即精确命中；③ 都没有时才退回 content 文本匹配。
-        // 注意：QQ 网关对部分群 @ 只推 GROUP_MESSAGE_CREATE（带 <@selfId> 前缀），
-        // 不一定推 GROUP_AT_MESSAGE_CREATE，因此 @ 判定必须早于 groupFullReply 开关。
+        if (!markIncoming(state, target.openid, sender, content, Date.now(), payload.id ?? "")) {
+          if (!payload.id) logger.info("[dsh-qqbot] 无消息 id 的重复内容指纹命中，已跳过孪生消息");
+          return null;
+        }
+        // 提前计算 @ 判定：供群内写命令的 @ 门槛使用，也供后续回复过滤使用。
         const mentionIds = [...content.matchAll(MENTION_CAPTURE)].map((m) => m[1]!);
         const knownSelf = bot.selfOpenids.get(target.openid) ?? "";
         const atBotFlag = atBot(payload) || (knownSelf ? mentionIds.includes(knownSelf) : false);
-        // 网关带原生 @ 标记且仅有一个 <@id> 时，顺手学习自身 openid（无需等 AT 事件）。
         if (atBotFlag && !knownSelf && mentionIds.length === 1) {
           bot.selfOpenids.set(target.openid, mentionIds[0]!);
           void bot.selfStore.save(bot.appId, bot.selfOpenids);
         }
-        // 明确 @ 了「别人」而不是本机器人：说明在跟群友对话，机器人不插嘴。
-        // mentions 结构体里 bot/is_you 为 false 且 id 非自身的项，或 content 里
-        // 出现非自身的 <@id>，都算 @ 了别人（<@all> 长度不足，不会被 MENTION_CAPTURE 捕获）。
         const mentionsOther = mentionIds.some((id) => id !== knownSelf)
           || (Array.isArray(payload.mentions) && payload.mentions.some(
             (m) => Boolean(m?.id) && m!.id !== knownSelf && m!.bot !== true && m!.is_you !== true,
           ));
         const isAt = atBotFlag || (!knownSelf && !mentionsOther && AT_TEXT_PATTERN.test(content));
-        // 「回复全部消息」关闭时，仅显式命令与 @ 本机器人消息处理；普通群消息不处理。
-        if (!config.groupFullReply && !isAt) return null;
+        // 命令：只读命令（/help /status）无需 @，写命令由 runCommand 校验 isAt。
+        const command = await runCommand(
+          content,
+          { scope: target.scope, openid: target.openid, sender, msgId: payload.id ?? "", isAt },
+          commandCtx,
+        );
+        if (command.handled) return null;
+        // 非 @ 群消息门槛
+        const groupPluginOn = !hasFeature || hasFeature("group");
+        const nonAtDirect = bypassGroupReplyGate({
+          groupPluginOn,
+          groupFullReply: config.groupFullReply,
+          isAt,
+        });
         // 关键词自动回复：命令之后、价值过滤之前；命中即程序直接发预设文本，不进 AI。
         if ((!autoReplyEnabled || autoReplyEnabled())
           && await tryAutoReply(bot, target, content, payload.id ?? "", `group:${target.openid}`, logger)) return null;
@@ -755,16 +754,18 @@ export function createQqRule({
           logger.info(`[dsh-qqbot] 群消息@了其他成员（非本机器人），跳过回复: ${content.slice(0, 40)}`);
           return null;
         }
-        const verdict = isAt
-          ? { reply: true, score: 10, reasons: ["@机器人，直接回复"], blockedBy: null as string | null }
-          : config.valueThreshold > 0 && judge
-            ? await evaluateGroupMessageWithJudge(payload, valueFilter, bot.valueFilterState, judge)
-            : evaluateGroupMessage(payload, valueFilter, bot.valueFilterState);
-        if (!verdict.reply) {
-          logger.info(
-            `[dsh-qqbot] 群消息过滤(${verdict.blockedBy ?? "no"}, score=${verdict.score}): ${content.slice(0, 40)}`,
-          );
-          return null;
+        if (!nonAtDirect) {
+          const verdict = isAt
+            ? { reply: true, score: 10, reasons: ["@机器人，直接回复"], blockedBy: null as string | null }
+            : config.valueThreshold > 0 && judge
+              ? await evaluateGroupMessageWithJudge(payload, valueFilter, bot.valueFilterState, judge)
+              : evaluateGroupMessage(payload, valueFilter, bot.valueFilterState);
+          if (!verdict.reply) {
+            logger.info(
+              `[dsh-qqbot] 群消息过滤(${verdict.blockedBy ?? "no"}, score=${verdict.score}): ${content.slice(0, 40)}`,
+            );
+            return null;
+          }
         }
         const groupChatKey = `group:${target.openid}`;
         const quote = quoteInfoOf(bot, groupChatKey, payload, sender, content);
@@ -854,7 +855,10 @@ export function createQqRule({
       const scheduled = payload.__scheduled === true;
       // 与全量事件的双推送去重（同一条 @ 消息两个事件只处理一次）。
       // 合成事件单次派发、无双推送，且相同 prompt 的重复测试不应被内容去重吞掉——跳过。
-      if (!scheduled && !markIncoming(state, target.openid, sender, content)) return null;
+      if (!scheduled && !markIncoming(state, target.openid, sender, content, Date.now(), msgId)) {
+        logger.info(`[dsh-qqbot] 入站去重拦截（${msgId ? `messageId=${msgId}` : "无 id 内容指纹"}）`);
+        return null;
+      }
       if (!msgId && !scheduled) {
         logger.warn("[dsh-qqbot] 消息缺少 id，无法被动回复，忽略");
         return null;
@@ -932,11 +936,12 @@ async function enterConversation(args: EnterConversationArgs): Promise<WebhookSe
     chatVisibility, directChat,
   } = args;
   const config = args.config;
+  const chatMode = resolveMessageChatMode(config, target.scope, target.openid, quoteMention);
   const state = bot.state;
   // Preset 守卫：宿主 Preset 解析失败时禁止创建会话——否则 dsh-webhook 内部抛错只进宿主
   // 日志，这里表现为「收到消息但永不回复」且计数器无异常。
   const presets = bot.presets;
-  if (config.chatMode !== "direct" && (!presets.agentPreset || !presets.permissionPreset)) {
+  if (chatMode !== "direct" && (!presets.agentPreset || !presets.permissionPreset)) {
     state.counters.errors += 1;
     logger.error("[dsh-qqbot] 会话 Preset 未解析成功，无法创建会话（检查启动日志中 Preset 解析错误）");
     return null;
@@ -946,6 +951,7 @@ async function enterConversation(args: EnterConversationArgs): Promise<WebhookSe
   // 用事件 ext 的 msg_idx，不能用原始 msg id——后者平台无法解析）。
   const selfIdx = parseRefIdx(payload).selfIdx;
   const record: PassiveReplyRecord = {
+    sender: senderIdOf(payload),
     target,
     chatKey,
     msgId,
@@ -1000,10 +1006,10 @@ async function enterConversation(args: EnterConversationArgs): Promise<WebhookSe
   if (permissionText) prompt = `${permissionText}\n\n${prompt}`;
 
   // 直连模式：不建 dsh 会话，后台串行调用宿主 LLM 后直接发 QQ。
-  if (config.chatMode === "direct") {
+  if (chatMode === "direct") {
     if (directChat) {
       directChat.handle(bot, {
-        config,
+        config: { ...config, chatMode },
         record,
         prompt,
         userText: rawBody,

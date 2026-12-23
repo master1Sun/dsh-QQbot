@@ -61,13 +61,13 @@ const HELP_LINES: ReadonlyArray<{ feature?: "memory" | "schedule"; zh: string; e
   { feature: "memory", zh: "/memory          查看本聊天的长期记忆", en: "/memory          View this chat's long-term memory" },
   { feature: "memory", zh: "/forget          清空本聊天的长期记忆", en: "/forget          Clear this chat's long-term memory" },
   { zh: "/recall          撤回机器人最近一条消息", en: "/recall          Recall the bot's latest message" },
-  { zh: "/broadcast <内容> 向机器人所在的已知群广播", en: "/broadcast <text>  Broadcast to all known groups" },
+  { zh: "/broadcast <内容> 向机器人所在的已知群广播（仅权限管理员·单聊）", en: "/broadcast <text>  Broadcast to all known groups (permissionAdmins, DM only)" },
   { feature: "schedule", zh: "/schedule 查看 | /schedule 每天 HH:mm 内容 | /schedule 间隔 分钟 内容 | /schedule 取消 序号", en: "/schedule list | /schedule daily HH:mm text | /schedule interval minutes text | /schedule cancel index" },
   { feature: "schedule", zh: "        也支持：/schedule 每周一三五 下午3:00 内容 | /schedule cron <5段> 内容 | /schedule 在 2026-09-20 15:00 内容", en: "        also: /schedule Mon,Wed,Fri 3:00pm text | /schedule cron <5 fields> text | /schedule at 2026-09-20 15:00 text" },
   { feature: "schedule", zh: "        加「智能」走 AI 生成、加「脚本」执行命令：/schedule 智能 每天 20:00 总结群聊重点", en: "        prefix 'ai' for AI-generated or 'tool' to run a command: /schedule ai daily 20:00 summarize highlights" },
   { zh: "/stop            停止当前任务", en: "/stop            Stop the running task" },
   { zh: "/steer <指令>    给正在运行的任务补充要求", en: "/steer <text>    Add instructions to the running task" },
-  { zh: "/perm set/view/clear  设置·查看·清除默认对话权限（注入 prompt，对所有人生效）", en: "/perm set/view/clear  Set · view · clear the default conversation permission (injected into prompt, applies to everyone)" },
+  { zh: "/perm set/view/clear  设置·查看·清除默认对话权限（修改仅权限管理员·单聊）", en: "/perm set/view/clear  Set · view · clear the default conversation permission (set/clear: permissionAdmins in DM)" },
 ];
 
 /** /help 全文：仅列出已启用功能插件支持的命令。 */

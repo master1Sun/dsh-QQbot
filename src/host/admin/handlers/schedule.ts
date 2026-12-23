@@ -24,6 +24,12 @@ const { ctx, schedules, scriptGen, primaryAppId, logger } = d;
 
   const scheduleAdd = async (payload: Record<string, unknown>) => {
     const appId = typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
+    const botForTool = d.bots?.get(appId) ?? d.bots?.primary();
+    const wantsTool = payload.mode === "tool" || (payload.mode === undefined && typeof payload.id === "string"
+      && schedules.findById(payload.id)?.mode === "tool");
+    if (wantsTool && botForTool && !botForTool.config.toolCommandEnabled) {
+      return { ok: false, error: "定时任务 tool 模式（本机命令执行）默认关闭，请先在安全设置中开启 toolCommandEnabled。" };
+    }
     // 传 id 时为编辑（ScheduleStore.add 保留原 id 与创建时间）。
     const added = await schedules.add({
       ...(typeof payload.id === "string" && payload.id ? { id: payload.id } : {}),
@@ -85,6 +91,15 @@ const { ctx, schedules, scriptGen, primaryAppId, logger } = d;
     const id = typeof payload.id === "string" ? payload.id.trim() : "";
     if (!id) return { ok: false, error: "缺少 id" };
     if (typeof payload.enabled !== "boolean") return { ok: false, error: "enabled 必须是布尔值" };
+    if (payload.enabled) {
+      const cur = schedules.findById(id);
+      if (cur?.mode === "tool") {
+        const b = (cur.appId ? d.bots?.get(cur.appId) : undefined) ?? d.bots?.primary();
+        if (b && !b.config.toolCommandEnabled) {
+          return { ok: false, error: "tool 模式已关闭（toolCommandEnabled=false），无法启用命令任务" };
+        }
+      }
+    }
     const res = await schedules.setEnabled(id, payload.enabled);
     if (!res.ok) return { ok: false, error: res.error };
     // 重新启用时若脚本需要（重新）生成（新任务或上次生成失败被复位），交给后台生成器，

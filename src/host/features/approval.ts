@@ -99,7 +99,16 @@ export function installApprovalBridges(core: QqbotCore): () => void {
       );
       return next();
     }
-    const { bot, target } = found;
+    const { bot, record, target } = found;
+    const config = configForGroup(bot.config, target.openid);
+    const admins = Array.isArray(config.permissionAdmins) ? config.permissionAdmins : [];
+    // 群聊桥接仅在显式配置 permissionAdmins 时开启，且只有名单内成员可批准；
+    // 默认空名单 fail closed → 交回网页确认框，杜绝「任意群成员替别人批准命令」。
+    if (target.scope === "group" && admins.length === 0) {
+      logger.info(`[dsh-qqbot] 群聊未配置 permissionAdmins，工具审批交回网页确认框 chat=${target.openid}`);
+      return next();
+    }
+    const requester = target.scope === "c2c" ? (record?.sender || target.openid) : "";
     const toolName = typeof request?.toolName === "string" && request.toolName.trim()
       ? request.toolName.trim().slice(0, 120) : "敏感操作";
     const why = describeApprovalRequest(request?.reason, request?.displayReason);
@@ -110,6 +119,9 @@ export function installApprovalBridges(core: QqbotCore): () => void {
       const decision = await bot.approvals.request(target, {
         title: `工具审批：${toolName}`,
         description: why || "机器人请求执行一项敏感操作，请确认是否允许。",
+        requester,
+        allowedOpenids: target.scope === "group" ? admins : [],
+        locale: config.replyLocale === "en" ? "en" : "zh",
       });
       return decisionToOutcome(decision);
     } catch (error) {

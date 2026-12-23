@@ -266,3 +266,46 @@ export function ConfirmHost() {
           onClick: () => done(true),
         }, pending.confirmLabel ?? t(pending.danger ? "common.confirmDelete" : "common.ok")))));
 }
+
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/** 弹窗焦点管理：打开聚焦首个可聚焦元素、Tab 限制在弹窗内、关闭还原原焦点。 */
+export function useDialogFocus<T extends HTMLElement = HTMLDivElement>(active = true): React.RefObject<T | null> {
+  const ref = React.useRef<T | null>(null);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!active || !el || typeof document === "undefined") return;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const listFocusable = () =>
+      Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((node) => node.offsetParent !== null || node === document.activeElement);
+    const initial = el.querySelector<HTMLElement>("[autofocus]") ?? listFocusable()[0] ?? el;
+    if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+    initial.focus?.();
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Tab") return;
+      const items = listFocusable();
+      if (!items.length) {
+        ev.preventDefault();
+        el.focus?.();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const cur = document.activeElement as HTMLElement | null;
+      if (ev.shiftKey && (cur === first || !cur || !el.contains(cur))) {
+        ev.preventDefault();
+        last.focus?.();
+      } else if (!ev.shiftKey && (cur === last || !cur || !el.contains(cur))) {
+        ev.preventDefault();
+        first.focus?.();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (prev && prev.isConnected) prev.focus?.();
+    };
+  }, [active]);
+  return ref;
+}

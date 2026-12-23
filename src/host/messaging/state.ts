@@ -58,9 +58,30 @@ function sweepIncomingFingerprints(state: BotState, now: number): void {
   }
 }
 
-export function markIncoming(state: BotState, group: string, sender: string, content: string, now = Date.now()): boolean {
-  const key = `${group}:${sender}:${content.replace(/\s+/g, "").slice(0, 120)}`;
+/**
+ * 入站去重：有 messageId 时按消息 id 精确去重（孪生事件），无 id 时退化为内容指纹。
+ * 首次出现返回 true；窗口内重复返回 false。
+ */
+export function markIncoming(
+  state: BotState,
+  group: string,
+  sender: string,
+  content: string,
+  now = Date.now(),
+  messageId = "",
+): boolean {
+  // 精确去重：同一 message id 的全量/AT 孪生事件只处理一次，不误杀用户真实重发的同文消息。
+  if (messageId) {
+    const key = `mid:${group}:${messageId}`;
+    const seenAt = state.incomingFingerprints.get(key);
+    if (seenAt !== undefined && now - seenAt <= INCOMING_FINGERPRINT_WINDOW_MS) return false;
+    state.incomingFingerprints.set(key, now);
+    sweepIncomingFingerprints(state, now);
+    return true;
+  }
+  // 兜底（无 message id）：按内容指纹去重。
   if (!group || !content) return true;
+  const key = `fp:${group}:${sender}:${content.replace(/\s+/g, "").slice(0, 120)}`;
   const seenAt = state.incomingFingerprints.get(key);
   if (seenAt !== undefined) {
     // 命中：窗口内重复 → 拦截；窗口外过期 → 视为新消息（先清掉旧指纹再写入）
@@ -359,7 +380,9 @@ export function takeFlushablePrefix(
   const space = window.lastIndexOf(" ");
   if (space > 0) candidates.push(space + 1);
   const ordered = [...new Set(candidates)].filter((c) => c >= floor).sort((a, b) => b - a);
-  for (const cut of ordered) {
+  for (const rawCut of ordered) {
+    const cut = safeCutIndex(clean, rawCut);
+    if (cut <= 0) continue;
     const head = clean.slice(0, cut).trim();
     if (!head) continue;
     if (openFenceLang(head) !== null) continue;
@@ -389,6 +412,16 @@ function openFenceLang(text: string): string | null {
  * 在 budget 内挑切点，优先级：段落 → 换行 → 句末标点 → 空格词边界 → 硬切。
  * 额外避开 URL 内部，避免把链接劈成两半。
  */
+/** 校正切点避免落在 UTF-16 代理对中间（防 emoji / 生僻字被劈成半个乱码）。 */
+function safeCutIndex(text: string, cut: number): number {
+  const c = Math.max(0, Math.min(text.length, Math.floor(cut)));
+  if (c > 0 && c < text.length) {
+    const code = text.charCodeAt(c - 1);
+    if (code >= 0xd800 && code <= 0xdbff) return c - 1;
+  }
+  return c;
+}
+
 function findCut(rest: string, budget: number): number {
   const window = rest.slice(0, budget);
   const openUrl = /(?:https?:\/\/|www\.)\S*$/i.exec(window);
@@ -438,12 +471,13 @@ export function chunkReply(
     }
     // 预留片尾闭合 fence 的 4 个字符，保证任意片都不超过 size。
     const budget = Math.max(1, size - lead.length - 4);
-    const cut = Math.max(1, findCut(rest, budget));
+    const cut = Math.max(1, safeCutIndex(rest, findCut(rest, budget)));
     let head = rest.slice(0, cut).replace(/^\s+/, "").trimEnd();
     rest = rest.slice(cut).replace(/^[\r\n]+/, "");
     if (!head) {
-      head = rest.slice(0, budget).trimEnd();
-      rest = rest.slice(budget).replace(/^[\r\n]+/, "");
+      const b = Math.max(1, safeCutIndex(rest, budget));
+      head = rest.slice(0, b).trimEnd();
+      rest = rest.slice(b).replace(/^[\r\n]+/, "");
     }
     const stillOpen = openFenceLang(lead + head);
     if (stillOpen !== null) {
@@ -460,7 +494,7 @@ export function chunkReply(
     if (last.length + note.length + 1 <= size) {
       chunks[chunks.length - 1] = `${last}\n${note}`;
     } else {
-      const keep = Math.max(0, size - note.length - 1);
+      const keep = Math.max(1, safeCutIndex(last, size - note.length - 1));
       chunks[chunks.length - 1] = `${last.slice(0, keep).trimEnd()}\n${note}`;
     }
   }

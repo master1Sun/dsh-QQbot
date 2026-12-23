@@ -18,19 +18,26 @@ const DOW_NAMES: Record<string, number> = {
   sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
 };
 
+/** 按数据缓存 DateTimeFormat 实例，避免重复构造（实例本身不缓存偏移结果）。 */
+const dtfCache = new Map<string, Intl.DateTimeFormat>();
+
 /** 给定 epoch（毫秒）与目标时区，返回「墙钟 = epoch + offset」所用的偏移毫秒。 */
 export function tzOffsetMs(epochMs: number, tz: string): number {
   try {
-    const dtf = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      hour12: false,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    let dtf = dtfCache.get(tz);
+    if (!dtf) {
+      dtf = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        hour12: false,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      dtfCache.set(tz, dtf);
+    }
     const parts = dtf.formatToParts(new Date(epochMs));
     const m: Record<string, string> = {};
     for (const p of parts) if (p.type !== "literal") m[p.type] = p.value;
@@ -52,11 +59,9 @@ export function tzOffsetMs(epochMs: number, tz: string): number {
   }
 }
 
-const offsetCache = new Map<string, number>();
-
 /**
  * 把「目标时区的一个墙钟时刻」(y/mo/d/h/mi) 转换为真实 epoch 毫秒。
- * 同一自然日（tz 内）的偏移恒定，故按日缓存，避免每分钟都调用 Intl。
+ * 偏移按目标墙钟反解（迭代校正），不再按日缓存——夏令时切换日一天内偏移不同。
  */
 export function wallToEpoch(
   y: number,
@@ -66,14 +71,21 @@ export function wallToEpoch(
   mi: number,
   tz: string,
 ): number {
-  // key 必须带时区：同一进程内混用多个时区的 cron 时，按日缓存的偏移不能串味。
-  const key = `${tz}|${y}-${mo}-${d}`;
-  let off = offsetCache.get(key);
-  if (off === undefined) {
-    off = tzOffsetMs(Date.UTC(y, mo - 1, d, 12, 0, 0), tz);
-    offsetCache.set(key, off);
+  const wallUtc = Date.UTC(y, mo - 1, d, h, mi, 0, 0);
+  let epoch = wallUtc - tzOffsetMs(wallUtc, tz);
+  for (let i = 0; i < 3; i++) {
+    const next = wallUtc - tzOffsetMs(epoch, tz);
+    if (next === epoch) break;
+    epoch = next;
   }
-  return Date.UTC(y, mo - 1, d, h, mi, 0, 0) - off;
+  return epoch;
+}
+
+/** 校验 epoch 在目标时区还原后的墙钟是否仍等于给定墙钟（DST 春季跳表不存在的时刻返回 false）。 */
+function isWallTimeReal(y: number, mo: number, d: number, h: number, mi: number, epoch: number, tz: string): boolean {
+  const wall = new Date(epoch + tzOffsetMs(epoch, tz));
+  return wall.getUTCFullYear() === y && wall.getUTCMonth() + 1 === mo && wall.getUTCDate() === d
+    && wall.getUTCHours() === h && wall.getUTCMinutes() === mi;
 }
 
 function normalizeTz(tz: string | undefined): string {
@@ -197,7 +209,7 @@ function advanceDay(y: number, mo: number, d: number): [number, number, number] 
  * 在目标时区的「墙钟」空间按字段跳跃：月 → 日 → 时 → 分，每次直接跳到下一个可取字段值，
  * 而不是逐分钟线性枚举。最坏情况（不可能日期）只需数千次跳跃，而非 5 年 × 52.5 万分钟。
  * 墙钟分量的进位全部用 Date.UTC 完成（墙钟空间无 DST，进位始终可靠），最终用
- * wallToEpoch 一次性换算成真实瞬时，DST 偏移按日缓存逻辑不变。
+ * wallToEpoch 一次性换算成真实瞬时，并跳过 DST 春季跳表中不存在的墙钟时刻。
  *
  * 语义与旧的逐分钟枚举完全一致：起点为墙钟 now+1 分钟并对齐到整分钟，返回严格 > now 的首次命中。
  */
@@ -252,9 +264,11 @@ export function nextCronRun(expr: string, tz: string | undefined, now: Date): Da
 
     // 四个字段都命中。换算成真实瞬时并确认严格晚于 now（DST 回拨场景可能落在 now 之前）。
     const epoch = wallToEpoch(y, mo, d, h, mi, tzz);
-    if (epoch > now.getTime()) return new Date(epoch);
-    // 墙钟时刻落在 now 之前（如 DST 回拨）：推进一分钟再找。
-    mi += 1;
+    if (epoch > now.getTime() && isWallTimeReal(y, mo, d, h, mi, epoch, tzz)) return new Date(epoch);
+    // 墙钟时刻落在 now 之前或该墙钟不存在（DST 切换）：推进一分钟再找。
+    const nm = new Date(Date.UTC(y, mo - 1, d, h, mi + 1, 0, 0));
+    y = nm.getUTCFullYear(); mo = nm.getUTCMonth() + 1; d = nm.getUTCDate();
+    h = nm.getUTCHours(); mi = nm.getUTCMinutes();
   }
   return null;
 }

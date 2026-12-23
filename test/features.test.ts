@@ -20,7 +20,8 @@ test("cordis.patch.yml：每个功能是独立插件包，配置清单默认关�
   const rootPkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   for (const name of FEATURE_NAMES.filter((n) => n !== "core")) {
     assert.ok(patch.includes(`- id: qqbot-${name}`), `缺少 qqbot-${name} 条目`);
-    assert.ok(patch.includes(`name: '@sunjuntao/dsh-qqbot-${name}'`), `缺少独立包插槽 ${name}`);
+    assert.ok(patch.includes(`name: '@sunjuntao/dsh-qqbot-${name}'`), `缺少插件条目 ${name}`);
+    assert.equal(rootPkg.dependencies[`@sunjuntao/dsh-qqbot-${name}`], `file:./plugins/${name}`);
     assert.equal(rootPkg.exports[`./plugins/${name}`], `./plugins/${name}/lib/index.js`);
     assert.equal(rootPkg.exports[`./plugins/${name}/locale/*`], `./plugins/${name}/locale/*`);
   }
@@ -52,7 +53,8 @@ test("小鲸鱼余额挂件：独立内置插件包，默认关闭且不依赖�
   const patch = readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
   const rootPkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.match(patch, /id: qqbot-whale[\s\S]*?disabled: true/);
-  assert.equal(rootPkg.exports["./plugins/whale"], "./plugins/whale/lib/index.js");
+  assert.match(patch, /id: qqbot-whale[\s\S]*?name: '@sunjuntao\/dsh-qqbot-whale'/);
+  assert.equal(rootPkg.dependencies["@sunjuntao/dsh-qqbot-whale"], "file:./plugins/whale");
   assert.equal(rootPkg.exports["./plugins/whale/locale/*"], "./plugins/whale/locale/*");
   assert.ok(!FEATURE_NAMES.includes("whale"), "小鲸鱼挂件独立于 QQ 基础连接插槽");
   const dir = new URL("plugins/whale/", new URL("../", import.meta.url));

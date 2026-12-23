@@ -15,6 +15,8 @@ export interface ReplyTarget {
 
 /** 被动回复凭据：收到的那条用户消息的 msg_id 与已用回复序号。 */
 export interface PassiveReplyRecord {
+  /** 触发本条回复的发送者 openid（审批/工具操作者身份判定用）。 */
+  sender?: string;
   target: ReplyTarget;
   /** 聊天键 `${scope}:${openid}`（会话绑定用）。 */
   chatKey: string;

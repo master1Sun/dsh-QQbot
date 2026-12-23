@@ -10,7 +10,7 @@
 import * as React from "react";
 import { fmt, h, t } from "../i18n/index.js";
 import { COOLDOWN_OPTIONS, cooldownLabel } from "../meta.js";
-import { TextArea } from "../ui.js";
+import { TextArea, useDialogFocus } from "../ui.js";
 import { OpenIdPicker, useRegisteredChats } from "../id-picker.js";
 import type { RpcCall } from "../types.js";
 
@@ -75,6 +75,7 @@ export function OverrideDialog(props: {
   onSave: (next: Record<string, Record<string, unknown>>, openid: string) => Promise<OverrideSaveResult> | OverrideSaveResult;
 }) {
   const { overrides, editOpenid, rpcCall, appId, onClose, onSave } = props;
+  const dialogRef = useDialogFocus(!props.embedded);
   const [draft, setDraft] = React.useState<OverrideDraft>(() => buildDraft(overrides, editOpenid));
   const [error, setError] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -263,6 +264,7 @@ export function OverrideDialog(props: {
 
   return h("div", { className: props.embedded ? "qbot-embedShell" : "qbot-modalOverlay" },
     h("div", {
+      ref: dialogRef,
       ...(props.embedded
         ? { className: "qbot-modal qbot-modalWide qbot-ovModal is-embedded", role: "dialog", "aria-label": t("group.title") }
         : { className: "qbot-modal qbot-modalWide qbot-ovModal", role: "dialog", "aria-modal": "true", "aria-label": t("group.title") }),

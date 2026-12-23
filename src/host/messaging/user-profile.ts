@@ -61,6 +61,19 @@ export class UserProfileStore {
     }, SAVE_DELAY_MS));
   }
 
+  /** 取消某机器人未触发的防抖写盘（删除/停用机器人时调用）。 */
+  stopFor(appId: string): void {
+    const timer = this.#timers.get(appId);
+    if (timer) clearTimeout(timer);
+    this.#timers.delete(appId);
+  }
+
+  /** 取消全部防抖写盘。 */
+  stopAll(): void {
+    for (const timer of this.#timers.values()) clearTimeout(timer);
+    this.#timers.clear();
+  }
+
   /** 立即落盘；超过上限时淘汰最早插入的条目。 */
   async save(appId: string, map: Map<string, UserProfile>): Promise<void> {
     try {
