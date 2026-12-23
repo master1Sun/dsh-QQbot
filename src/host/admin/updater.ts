@@ -8,11 +8,14 @@
  * 更新完成后新代码需重启 DSH 宿主才生效（运行中的模块不会热替换）。
  */
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_RAW = "https://raw.githubusercontent.com/master1Sun/dsh-QQbot/master";
 const REPO_URL = "https://github.com/master1Sun/dsh-QQbot";
+const REPO_API = "https://api.github.com/repos/master1Sun/dsh-QQbot";
+const TARBALL_BASE = "https://codeload.github.com/master1Sun/dsh-QQbot/tar.gz";
 const FETCH_TIMEOUT_MS = 15_000;
 /** 单 URL 失败重试次数（不含首次）。 */
 const FETCH_RETRIES = 2;
@@ -51,7 +54,7 @@ export async function currentVersion(): Promise<string> {
 }
 
 /** 单 URL 拉取（带超时与重试）。 */
-async function fetchTextOnce(url: string): Promise<string> {
+async function fetchBufferOnce(url: string): Promise<Buffer> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= FETCH_RETRIES; attempt += 1) {
     try {
@@ -60,12 +63,17 @@ async function fetchTextOnce(url: string): Promise<string> {
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}（${url}）`);
-      return await res.text();
+      return Buffer.from(await res.arrayBuffer());
     } catch (error) {
       lastError = error;
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+/** 单 URL 拉取文本（带超时与重试）。 */
+async function fetchTextOnce(url: string): Promise<string> {
+  return (await fetchBufferOnce(url)).toString("utf8");
 }
 
 /** 拉取仓库文件：依次尝试各镜像源，任一成功即返回。 */
@@ -105,11 +113,73 @@ export async function checkUpdate(): Promise<UpdateCheckResult> {
   return { current, latest, hasUpdate: isNewerVersion(latest, current), repoUrl: REPO_URL };
 }
 
+/** 获取 master 分支最新 commit SHA。 */
+async function fetchLatestCommitSha(): Promise<string> {
+  const raw = await fetchTextOnce(`${REPO_API}/commits/master`);
+  const sha = String(JSON.parse(raw).sha ?? "");
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("无法解析最新 commit SHA");
+  return sha;
+}
+
+/** 获取指定 commit 源码 tarball 的 sha512 integrity（与 pnpm 校验口径一致）。 */
+async function fetchTarballIntegrity(sha: string): Promise<string> {
+  const buf = await fetchBufferOnce(`${TARBALL_BASE}/${sha}`);
+  return `sha512-${createHash("sha512").update(buf).digest("base64")}`;
+}
+
+/** 先写临时文件再 rename，失败回退直接覆盖。 */
+async function writeAtomic(dest: string, content: string): Promise<void> {
+  await mkdir(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.updating`;
+  await writeFile(tmp, content, "utf8");
+  try {
+    await rename(tmp, dest);
+  } catch {
+    await writeFile(dest, content, "utf8");
+    await rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+/** 刷新 profile 的 pnpm 锁文件，使后续 pnpm 操作不再把插件还原为旧版本。 */
+async function syncProfileLock(updatedTo: string): Promise<void> {
+  const profileRoot = path.dirname(path.dirname(path.dirname(installDir)));
+  const lockPath = path.join(profileRoot, "pnpm-lock.yaml");
+  let lock: string;
+  try {
+    lock = await readFile(lockPath, "utf8");
+  } catch {
+    return;
+  }
+  const shaMatch = lock.match(/codeload\.github\.com\/master1Sun\/dsh-QQbot\/tar\.gz\/([0-9a-f]{40})/);
+  const integrityMatch = lock.match(/integrity: (sha512-[A-Za-z0-9+/=]+), tarball: https:\/\/codeload\.github\.com\/master1Sun\/dsh-QQbot/);
+  if (!shaMatch || !integrityMatch) return;
+  const oldSha = shaMatch[1];
+  const oldIntegrity = integrityMatch[1];
+
+  const newSha = await fetchLatestCommitSha();
+  const newIntegrity = await fetchTarballIntegrity(newSha);
+
+  lock = lock.split(oldSha).join(newSha).split(oldIntegrity).join(newIntegrity);
+  lock = lock.replace(
+    /(tarball: https:\/\/codeload\.github\.com\/master1Sun\/dsh-QQbot\/tar\.gz\/[0-9a-f]{40}\}\r?\n\s*version: )[^\r\n]+/,
+    `$1${updatedTo}`,
+  );
+  await writeAtomic(lockPath, lock);
+
+  const modulesPath = path.join(profileRoot, "node_modules", ".modules.yaml");
+  try {
+    const modules = await readFile(modulesPath, "utf8");
+    if (modules.includes(oldSha)) await writeAtomic(modulesPath, modules.split(oldSha).join(newSha));
+  } catch { /* 缺失时跳过 */ }
+}
+
 export interface UpdateApplyResult {
   updatedFrom: string;
   updatedTo: string;
   backupDir: string;
   restartRequired: true;
+  lockSynced: boolean;
+  lockError?: string;
 }
 
 /** 下载并覆盖安装目录文件（先备份旧文件）。假定调用前已确认有新版本。 */
@@ -142,20 +212,20 @@ export async function applyUpdate(): Promise<UpdateApplyResult> {
     }
   }
 
-  // 3) 逐个写入（先写临时文件再 rename，失败回退直接覆盖）。
+  // 3) 逐个写入。
   for (const rel of UPDATE_FILES) {
-    const dest = path.join(installDir, rel);
-    await mkdir(path.dirname(dest), { recursive: true });
-    const tmp = `${dest}.updating`;
-    await writeFile(tmp, contents.get(rel)!, "utf8");
-    try {
-      await rename(tmp, dest);
-    } catch {
-      // rename 失败（目标被占用等）：直接覆盖写入，并清掉临时文件。
-      await writeFile(dest, contents.get(rel)!, "utf8");
-      await rm(tmp, { force: true }).catch(() => { /* 清理失败不影响更新 */ });
-    }
+    await writeAtomic(path.join(installDir, rel), contents.get(rel)!);
   }
 
-  return { updatedFrom, updatedTo, backupDir, restartRequired: true };
+  // 4) 同步 profile 的 pnpm 锁文件，避免下次 pnpm 操作还原旧版本。
+  let lockSynced = true;
+  let lockError: string | undefined;
+  try {
+    await syncProfileLock(updatedTo);
+  } catch (error) {
+    lockSynced = false;
+    lockError = error instanceof Error ? error.message : String(error);
+  }
+
+  return { updatedFrom, updatedTo, backupDir, restartRequired: true, lockSynced, lockError };
 }
