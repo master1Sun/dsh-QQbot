@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { archiveStats } from "../src/host/infra/archive.js";
+import { writeFile as dbWriteFile } from "../src/host/infra/db-fs.js";
+import { closeDb } from "../src/host/infra/db.js";
 
 /** 在隔离的 DSH_HOME 下构造归档，验证 topChats 的数字构成与最近活跃时间。 */
 async function withArchive(
@@ -17,14 +19,14 @@ async function withArchive(
     const root = join(home, "qqbot", "archive");
     for (const file of files) {
       const dir = join(root, file.chat);
-      await mkdir(dir, { recursive: true });
       const body = file.lines.map((line) => JSON.stringify(line)).join("\n") + "\n";
-      await writeFile(join(dir, `${file.month}.jsonl`), body, "utf8");
+      await dbWriteFile(join(dir, `${file.month}.jsonl`), body, "utf8");
     }
     await fn(await archiveStats());
   } finally {
     if (prev === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = prev;
+    closeDb();
     await rm(home, { recursive: true, force: true });
   }
 }

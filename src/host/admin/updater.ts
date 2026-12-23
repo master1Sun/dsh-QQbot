@@ -3,7 +3,7 @@
  * 覆盖当前安装目录（由 import.meta.url 反解出的 lib/..）。
  *
  * 检查：raw package.json 的 version 字段 vs 本地安装 package.json 的 version；
- * 更新：下载 package.json / cordis.patch.yml / lib/index.js / lib/client.js 四个文件，
+ * 更新：下载 package.json / cordis.patch.yml / lib/index.js / lib/client.js 与 locale 元数据，
  *       先把旧文件备份到 <安装目录>/.update-backup/<旧版本>-<时间戳>/，再逐个覆盖。
  * 更新完成后新代码需重启 DSH 宿主才生效（运行中的模块不会热替换）。
  */
@@ -26,7 +26,12 @@ const REPO_MIRRORS = [
 ];
 
 /** 需要覆盖的文件（相对安装目录；与 package.json files + 构建产物收敛一致）。 */
-const UPDATE_FILES = ["package.json", "cordis.patch.yml", "lib/index.js", "lib/client.js"];
+const FEATURES = ["group", "guild", "stats", "schedule", "memory", "archive", "manifest", "whale"] as const;
+const UPDATE_FILES = [
+  "package.json", "cordis.patch.yml", "lib/index.js", "lib/slot.js", "lib/client.js",
+  "locale/en.json", "locale/zh.json",
+  ...FEATURES.flatMap(feature => [`locale/${feature}/en.json`, `locale/${feature}/zh.json`]),
+];
 
 /** 当前安装目录（lib/index.js 的上级）。 */
 const installDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -215,6 +220,37 @@ export async function applyUpdate(): Promise<UpdateApplyResult> {
   // 3) 逐个写入。
   for (const rel of UPDATE_FILES) {
     await writeAtomic(path.join(installDir, rel), contents.get(rel)!);
+  }
+  // 3.5) 重建 dsh-qqbot/plugins/ 下 7 个独立功能插件包（由共享 slot.js + 各自 locale 组装）。
+  const pkgName = String(pkg.name ?? "@sunjuntao/dsh-qqbot");
+  for (const feature of FEATURES) {
+    const dest = path.join(installDir, "plugins", feature);
+    const en = JSON.parse(contents.get(`locale/${feature}/en.json`)!);
+    await writeAtomic(path.join(dest, "package.json"), JSON.stringify({
+      name: `${pkgName}-${feature}`,
+      version: updatedTo,
+      description: en.meta?.title ?? `${pkgName}-${feature}`,
+      type: "module",
+      main: "./lib/index.js",
+      exports: {
+        ".": "./lib/index.js",
+        "./package.json": "./package.json",
+        "./locale/*": "./locale/*",
+      },
+      files: ["lib", "locale"],
+      license: pkg.license,
+      peerDependencies: { "@deepseek-ai/cordis": "*", [pkgName]: updatedTo },
+    }, null, 2) + "\n");
+    await writeAtomic(path.join(dest, "lib", "index.js"), [
+      `import { applyFeatureSlot, inject } from ${JSON.stringify(pkgName)};`,
+      ``,
+      `export const name = ${JSON.stringify(`qqbot-${feature}`)};`,
+      `export { inject };`,
+      `export const apply = (ctx) => applyFeatureSlot(ctx, ${JSON.stringify(feature)});`,
+      ``,
+    ].join("\n"));
+    await writeAtomic(path.join(dest, "locale", "zh.json"), contents.get(`locale/${feature}/zh.json`)!);
+    await writeAtomic(path.join(dest, "locale", "en.json"), contents.get(`locale/${feature}/en.json`)!);
   }
 
   // 4) 同步 profile 的 pnpm 锁文件，避免下次 pnpm 操作还原旧版本。

@@ -9,9 +9,10 @@ import type { AiOpsStats } from "../../ai-ops/service.js";
 import { applyUpdate, checkUpdate } from "../updater.js";
 
 export function createAiUpdateHandlers(d: AdminDeps): Record<string, (payload: any) => any> {
-  const { aiOps, logger } = d;
+  const { logger } = d;
 
   const aiStats = async (payload: { scope?: unknown } = {}): Promise<{ ok: true; data: { stats: AiOpsStats } }> => {
+    const aiOps = d.aiOps;
     const scope = payload.scope === "guild" ? "guild" : payload.scope === "group" ? "group" : undefined;
     return { ok: true, data: { stats: aiOps ? aiOps.stats(scope) : { local: 0, cache: 0, llm: 0, failed: 0, savedTokens: 0 } } };
   };
@@ -19,6 +20,7 @@ export function createAiUpdateHandlers(d: AdminDeps): Record<string, (payload: a
   const aiLogs = async (payload: {
     appId?: unknown; scope?: unknown; groupOpenid?: unknown; guildId?: unknown; limit?: unknown;
   }) => {
+    const aiOps = d.aiOps;
     if (!aiOps) return { ok: false, error: "AI 操作助手服务不可用（请重启 dsh web）" };
     await aiOps.ready();
     const scope = payload.scope === "guild" ? "guild" : "group";

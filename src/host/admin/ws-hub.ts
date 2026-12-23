@@ -45,6 +45,9 @@ export const WS_EVENT_BOTS_CHANGED = "bots-changed";
 /** 广播事件名：定时任务到点触发完成（成功 / 失败 / 门控跳过），客户端据此登记后台任务面板条目。 */
 export const WS_EVENT_SCHED_SEND = "sched-send";
 
+/** 广播事件名：功能块热启停，设置页据此即时刷新导航与对应页面。 */
+export const WS_EVENT_FEATURES_CHANGED = "features-changed";
+
 /** 一条已建立的 WebSocket 连接。 */
 interface WsClient {
   socket: Duplex;

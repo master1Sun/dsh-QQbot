@@ -17,6 +17,7 @@ import { Archiver } from "./infra/archive.js";
 import { RefIndex } from "./messaging/ref-index.js";
 import { SelfOpenidStore } from "./messaging/self-id.js";
 import { UserProfileStore } from "./messaging/user-profile.js";
+import { DmNameStore } from "./infra/dm-names.js";
 import { TypingKeeper } from "./messaging/typing.js";
 import { ApprovalManager } from "./messaging/approval.js";
 import { UserQuestionBridge } from "./messaging/user-question.js";
@@ -70,6 +71,8 @@ export interface BotRuntime {
   readonly userProfiles: Map<string, { name: string; avatar: string }>;
   /** 用户资料学习结果的持久化存储（防抖写盘，重启后头像昵称不丢）。 */
   profileStore: UserProfileStore;
+  /** 私聊发送者昵称记忆（openid → 本人昵称，独立持久化并从归档回填）。 */
+  dmNames: DmNameStore;
 }
 
 export interface BotRuntimeManagerOptions {
@@ -84,6 +87,8 @@ export interface BotRuntimeManagerOptions {
   resolvePresets: (config: QqbotConfig) => Promise<{ agentPreset: string; permissionPreset: string }>;
   /** 事件出口：由 index.ts 转发进 webhookRuntime。 */
   onEvent: (bot: BotRuntime, eventType: string, payload: QqEnvelope, deliveryId: string) => void;
+  /** 归档功能块开关：关闭「消息归档」后不再落盘新的收发记录。 */
+  archiveEnabled?: () => boolean;
   /** 原始网关事件出口（成员进出/表情/好友等），由 index.ts 分派给事件处理器。 */
   onRawEvent?: (bot: BotRuntime, eventType: string, data: unknown) => void;
   /** 频道 READY 事件（含频道侧 bot user id），用于评论@识别。 */
@@ -325,6 +330,7 @@ export class BotRuntimeManager {
       selfOpenids: new Map(),
       userProfiles: new Map(),
       profileStore: undefined as unknown as UserProfileStore,
+      dmNames: undefined as unknown as DmNameStore,
       // 占位：下面立即替换（对象需要自引用闭包）
       client: undefined as unknown as QqApiClient,
       ws: undefined as unknown as QqWsSource,
@@ -345,7 +351,11 @@ export class BotRuntimeManager {
     bot.typing = new TypingKeeper(bot.client, this.#options.logger);
     bot.approvals = new ApprovalManager(bot.client, this.#options.logger);
     bot.questions = new UserQuestionBridge(bot.client, this.#options.logger);
-    bot.archiver = new Archiver(() => bot.config.archiveEnabled, this.#options.logger, bot.appId);
+    bot.archiver = new Archiver(
+      () => bot.config.archiveEnabled && (this.#options.archiveEnabled?.() ?? true),
+      this.#options.logger,
+      bot.appId,
+    );
     bot.refIndex = new RefIndex({ logger: this.#options.logger, appId: bot.appId });
     // 历史引用索引异步加载（缓存性质，加载慢不影响建连与收发）。
     void bot.refIndex.load();
@@ -363,6 +373,9 @@ export class BotRuntimeManager {
         if (!bot.userProfiles.has(openid)) bot.userProfiles.set(openid, profile);
       }
     });
+    // 私聊名称：读回持久化表，并从历史归档回填早期私聊的发送者昵称。
+    bot.dmNames = new DmNameStore(this.#options.logger, bot.appId);
+    void bot.dmNames.load().then(() => bot.dmNames.backfill());
     bot.ws = new QqWsSource({
       logger: this.#options.logger,
       onEvent: (eventType, payload, deliveryId) => {

@@ -12,7 +12,7 @@
  * 旧版 moderation.json 内嵌的 logs 会在首次加载时迁移到对应月份文件（失败则保留旧字段，不丢数据）。
  * 读不到时返回空结构（容错，不阻断消息链路）。
  */
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
 import { normalizeConfigMap } from "../infra/store-helpers.js";
@@ -106,8 +106,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 interface ModerationFile {
   configs: Record<string, ModerationConfig>;
   strikes: Record<string, ModerationStrike>;
-  /** 旧版内嵌日志：迁移失败时暂存，写配置时回写，避免覆盖文件丢日志。 */
-  legacyLogs?: ModerationLog[];
 }
 
 const LOG_CAP = 300;
@@ -192,29 +190,6 @@ function oneDurationRange(raw: unknown, fallback: MuteDurationRange): MuteDurati
   return min <= max ? { min, max } : { min: max, max: min };
 }
 
-/**
- * 全局范围归一化，兼容两代旧配置：
- *  - 三档数字 {light:10,medium:30,severe:300} → 10–300 分钟；
- *  - 三档范围 {light:{min,max},…} → 取所有档的最小下限与最大上限。
- */
-function normalizeDurationRange(raw: unknown, fallback: MuteDurationRange): MuteDurationRange {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>;
-    if (obj.min !== undefined || obj.max !== undefined) return oneDurationRange(raw, fallback);
-    const legacy = (["light", "medium", "severe"] as const)
-      .map((lv) => obj[lv])
-      .filter((v) => v !== undefined);
-    if (legacy.length) {
-      const ranges = legacy.map((v) => oneDurationRange(v, fallback));
-      return {
-        min: Math.min(...ranges.map((r) => r.min)),
-        max: Math.max(...ranges.map((r) => r.max)),
-      };
-    }
-  }
-  return oneDurationRange(raw, fallback);
-}
-
 /** 叠加系数：0.1–10，保留一位小数。 */
 const clampFactor = (v: unknown, fallback: number): number => {
   const n = typeof v === "number" ? v : Number(v);
@@ -241,11 +216,10 @@ export function normalizeConfig(raw: unknown): ModerationConfig {
     rules: Array.isArray(src.rules)
       ? src.rules.filter((r): r is string => typeof r === "string" && r.trim().length > 0).map((r) => r.trim())
       : d.rules,
-    durations: normalizeDurationRange(src.durations, d.durations),
+    durations: oneDurationRange(src.durations, d.durations),
     whitelist: Array.isArray(src.whitelist)
       ? src.whitelist.filter((o): o is string => typeof o === "string" && o.trim().length > 0).map((o) => o.trim())
       : d.whitelist,
-    // 判定尺度固定宽松：忽略旧配置里可能存过的 standard/strict，减少误判。
     strictness: "lenient",
     // 叠加惩罚：老配置没有这些字段，回退默认（开启 + 线性系数 1 = 原来的 × 次数），行为不变。
     escalateEnabled: typeof src.escalateEnabled === "boolean" ? src.escalateEnabled : d.escalateEnabled,
@@ -277,16 +251,14 @@ export class ModerationStore {
     const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     const configs = normalizeConfigMap(src.configs, normalizeConfig);
     const strikes = normalizeConfigMap(src.strikes, normalizeStrike);
-    const legacy = Array.isArray(src.logs) ? (src.logs as ModerationLog[]).filter((l) => l && typeof l === "object") : [];
-    const file: ModerationFile = { configs, strikes, ...(legacy.length ? { legacyLogs: legacy } : {}) };
+    const file: ModerationFile = { configs, strikes };
     this.#file = file;
-    // 配置与日志在同一次加载里初始化：任何写操作前旧日志都已迁移，不会被配置覆盖丢掉。
-    await this.#initLogs(legacy);
+    await this.#loadLogs();
     return file;
   }
 
-  /** 读取全部月份文件，并把旧版内嵌日志并入对应月份（去重、倒序、封顶）。 */
-  async #initLogs(legacy: ModerationLog[]): Promise<void> {
+  /** 读取全部月份日志文件（倒序、封顶）。 */
+  async #loadLogs(): Promise<void> {
     const map = new Map<string, ModerationLog[]>();
     let names: string[] = [];
     try { names = await readdir(LOG_DIR()); } catch { /* 目录不存在 */ }
@@ -300,28 +272,8 @@ export class ModerationStore {
         }
       } catch { /* 单月文件损坏：跳过，不影响其它月份 */ }
     }
-    const touched = new Set<string>();
-    for (const log of legacy) {
-      const month = logMonth(log);
-      const arr = map.get(month) ?? [];
-      // 去重：同时刻 + 同群 + 同成员 + 同内容视为同一条（重复迁移不会翻倍）。
-      if (!arr.some((x) => x.at === log.at && x.groupId === log.groupId && x.sender === log.sender && x.content === log.content)) {
-        arr.push(log);
-        map.set(month, arr);
-        touched.add(month);
-      }
-    }
     for (const arr of map.values()) sortAndCap(arr);
     this.#logs = map;
-    if (touched.size) {
-      try {
-        for (const month of touched) await this.#writeLogMonth(month, map);
-        // 迁移成功：配置落盘时不再回写旧 logs 字段。
-        if (this.#file) delete this.#file.legacyLogs;
-      } catch { /* 迁移失败：保留 legacyLogs，配置落盘时回写，下次重启再试 */ }
-      // 日志已安全落盘，立即重写配置去掉旧 logs 字段，避免双份存储（失败不影响数据）。
-      if (this.#file && !this.#file.legacyLogs) await this.#save().catch(() => undefined);
-    }
   }
 
   async #writeLogMonth(month: string, map = this.#logs): Promise<void> {
@@ -331,8 +283,8 @@ export class ModerationStore {
 
   async #save(): Promise<void> {
     if (!this.#file) return;
-    const { configs, strikes, legacyLogs } = this.#file;
-    await writeStoreJson(MODERATION_PATH(), legacyLogs?.length ? { configs, strikes, logs: legacyLogs } : { configs, strikes });
+    const { configs, strikes } = this.#file;
+    await writeStoreJson(MODERATION_PATH(), { configs, strikes });
   }
 
   /** 读取单群配置（未配置时返回全默认副本）。 */

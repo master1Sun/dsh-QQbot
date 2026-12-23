@@ -7,7 +7,7 @@
  *
  * 与群审核（moderation.json）完全独立：频道 ID 体系、可用接口（禁言/撤回/警告）都不同。
  */
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
 

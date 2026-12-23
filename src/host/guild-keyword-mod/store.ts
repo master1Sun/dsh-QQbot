@@ -8,7 +8,7 @@
  *  - ~/.dsh/qqbot/guild-keyword-mod.json                  配置
  *  - ~/.dsh/qqbot/guild-keyword-mod-logs/YYYY-MM.json      处置日志（按月）
  */
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
 

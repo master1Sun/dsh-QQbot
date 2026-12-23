@@ -99,7 +99,7 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     example: ["openai/gpt-4o:4096", "openai/gpt-4o:4096"],
     notes: ["缺少 \"/\" 或模型名写错会导致所有回复失败；冒号后是单次输出 token 上限，省略则用模型默认。", "Missing \"/\" or a bad model name breaks all replies. The part after \":\" is the max output tokens; omit to use the model default."] },
   { key: "secretEnv", group: "session", type: "string",
-    help: ["环境变量名，运行时从该环境变量读取 AppSecret。一般留空（凭据已存 credentials.json）。", "Env var name to read AppSecret at runtime. Usually empty (credentials live in credentials.json)."],
+    help: ["环境变量名，运行时从该环境变量读取 AppSecret。一般留空（凭据已存 qqbot.db）。", "Env var name to read AppSecret at runtime. Usually empty (credentials live in qqbot.db)."],
     example: ["QQBOT_SECRET", "QQBOT_SECRET"],
     notes: ["填了变量名但系统里没有该环境变量，会导致启动时读不到密钥、连接失败。", "Naming a variable that does not exist makes startup fail to read the secret."] },
 
@@ -195,13 +195,13 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
 
   // ── 归档 ────────────────────────────────────────────────────────────────
   { key: "archiveEnabled", group: "archive", type: "boolean",
-    help: ["是否开启消息本地归档（审计轨迹），写入 ~/.dsh/qqbot/archive/。", "Enable local message archiving (audit trail) under ~/.dsh/qqbot/archive/."],
+    help: ["是否开启消息本地归档（审计轨迹），写入 ~/.dsh/qqbot/qqbot.db。", "Enable local message archiving (audit trail) in ~/.dsh/qqbot/qqbot.db."],
     example: ["true（默认，开启）", "true (default, on)"],
     notes: ["关闭后不再写本地归档，历史消息无法追溯；开启会占用磁盘空间。", "Off stops archiving and loses the audit trail; on uses disk space."] },
   { key: "archiveMedia", group: "archive", type: "enum", options: ENUM_ARCHIVE_MEDIA,
     help: ["媒体保存级别。", "Media persistence level."],
     example: ["\"off\"（默认，仅文本）", "\"off\" (default, text only)"],
-    notes: ["off=仅文本；image=含图片；imageVideo=含图片视频；all=全部文件（最占磁盘）。填其它值会保存失败。", "off=text only; image; imageVideo; all=every file (most disk). Other values fail validation."] },
+    notes: ["off=仅文本；image=含图片；imageVideo=含图片视频；all=全部文件（最占磁盘）。填其它值会保存失败。归档关闭时不生效。", "off=text only; image; imageVideo; all=every file (most disk). Other values fail validation. Has no effect when archiving is off."] },
   { key: "archiveRetentionMonths", group: "archive", type: "number", min: 0, max: 120,
     help: ["归档保留月数，0=永久保留。", "Archive retention in months; 0 = keep forever."],
     example: ["0（默认，永久保留）", "0 (default, keep forever)"],
@@ -336,6 +336,16 @@ export const CONFIG_FIELDS: readonly ConfigFieldMeta[] = [
     notes: ["只可写允许的聊天字段（如 groupFullReply / valueThreshold / bannedWords 等），写其它字段会校验报错；openid 填错则该群不生效。", "Only approved chat fields are allowed (e.g. groupFullReply / valueThreshold / bannedWords); other fields fail validation, and a wrong openid has no effect."] },
 ];
 
+/**
+ * 小白设置页展示的字段白名单：只保留「看得懂、改得动」的基础项。
+ * 其余字段一律用 CONFIG_DEFAULTS 里的推荐默认值，不在图形界面暴露；
+ * 进阶用户可在「配置清单」JSON 模块里查看和修改全部字段。
+ */
+export const SIMPLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  "workspacePath", "agentPreset", "permissionPreset", "model", "replyLocale",
+  "groupFullReply", "quoteReply", "bannedWords", "archiveMedia",
+]);
+
 /** 允许出现在 groupOverrides 里的字段（与 shared/config.ts GROUP_OVERRIDE_FIELDS 一致）。 */
 export const GROUP_OVERRIDE_FIELDS: readonly string[] = [
   "chatMode", "directHistoryMax", "groupFullReply", "valueThreshold", "groupCooldownMs", "senderCooldownMs",
@@ -460,7 +470,7 @@ export function parseAndValidate(text: string): ParsedResult {
   for (const key of Object.keys(value)) {
     if (!known.has(key)) issues.push({ code: "unknown", path: key });
   }
-  // 已知字段逐项校验。
+  // 已知字段逐项校验（含进阶项，供「配置清单」JSON 模块使用）。
   for (const meta of CONFIG_FIELDS) {
     if (meta.groupOnly || !(meta.key in value)) continue;
     const code = checkType(value[meta.key], meta);

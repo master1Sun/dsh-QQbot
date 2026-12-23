@@ -6,7 +6,7 @@
  * 生成状态机（entry.genStatus）：pending（生成中）→ done / error。
  * 生成中/失败的任务不会被调度器执行（dueEntries 过滤），避免跑旧命令或空转。
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import type { ScheduleEntry, ScheduleStore } from "./schedule.js";

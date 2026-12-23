@@ -21,14 +21,12 @@ import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { QrLoginManager } from "./qq/qr-login.js";
 import { createQqRule } from "./messaging/rule.js";
 import { QqWebhookRuntime, webhookRuleId } from "./webhook-runtime.js";
-import { resolveChatTarget, sessionIdOf } from "./messaging/state.js";
+import { resolveChatTarget } from "./messaging/state.js";
 import { recordTokenChat, recordTokenUsage } from "./infra/token-usage.js";
-import { ModerationService } from "./moderation/service.js";
-import { JoinApprovalService } from "./join-approval/service.js";
 import { installReplyPump } from "./messaging/reply.js";
 import { makeQqbotRoutes } from "./admin/routes.js";
 import { registerRpcChannel, type RpcFence, type RpcChannelOptions } from "./admin/rpc-channel.js";
-import { createWsHub, WS_EVENT_BOTS_CHANGED, WS_EVENT_SCHED_SEND } from "./admin/ws-hub.js";
+import { createWsHub, WS_EVENT_BOTS_CHANGED, WS_EVENT_FEATURES_CHANGED, WS_EVENT_SCHED_SEND } from "./admin/ws-hub.js";
 import { BotRuntimeManager, type BotRuntime } from "./bots.js";
 import { loadGlobalConfig, saveCredentials, upsertBot, type StoredBot, type StoredCredentials } from "./infra/store-file.js";
 import {
@@ -49,7 +47,6 @@ import {
   normalizeScriptCommand,
 } from "./schedule/command-runner.js";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { runScheduledAction } from "./schedule/schedule-actions.js";
 import { createScriptGenerator, type ScriptGenerator, type ScriptGenLlm } from "./schedule/script-gen.js";
 import { sanitizeOutgoingText } from "./messaging/sanitize.js";
 import { registerQqbotTools } from "./chat/tools.js";
@@ -57,22 +54,23 @@ import { ChatMemoryStore } from "./infra/memory.js";
 import { createChatVisibility } from "./infra/chat-visibility.js";
 import { createReplySender } from "./messaging/reply.js";
 import { createDirectChat } from "./messaging/direct-chat.js";
-import { createGroupValueJudge } from "./infra/value-judge.js";
-import { pruneArchive } from "./infra/archive.js";
 import { Outbox } from "./messaging/outbox.js";
 import { QuotaTracker } from "./infra/quota.js";
 import { handleRawEvent } from "./messaging/events.js";
-import { GuildModerationService } from "./guild-moderation/service.js";
-import { GuildReplyService } from "./guild-reply/service.js";
-import { GuildKeywordService } from "./guild-keyword-mod/service.js";
-import { AiOpsService } from "./ai-ops/service.js";
 import type { ApprovalInteractionEvent } from "./messaging/approval.js";
-import { decisionToOutcome, describeApprovalRequest, type ApprovalOutcome } from "./messaging/approval.js";
-import { skipAnswer, type UserQuestionItem } from "./messaging/user-question.js";
-import { botRoleInGroup } from "./qq/group-role.js";
-import { effectiveReplyLimit } from "../shared/passive-reply.js";
-import { configForGroup, type QqbotConfig } from "../shared/config.js";
+import type { ModerationService } from "./moderation/service.js";
+import type { QqbotConfig } from "../shared/config.js";
 import { SILENT_MARKER, isSilentReply, type PassiveReplyRecord, type ReplyTarget } from "../shared/types.js";
+import {
+  lazyService,
+  publishCore,
+  type CoreServices,
+  type FeatureName,
+  type QqbotCore,
+} from "./core.js";
+import { applyFeature } from "./features/index.js";
+
+export { applyFeatureSlot } from "./features/slot.js";
 
 export const name = "qqbot";
 
@@ -140,7 +138,11 @@ async function resolveWebhookRuntime(
 
 export const inject = ["connection", "webServer", "agents", "agentPresets", "permissionPresets"];
 
-export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
+export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { feature?: string }) {
+  const feature = entryConfig?.feature ?? "core";
+  if (feature !== "core") {
+    return applyFeature(ctx, feature as FeatureName);
+  }
   const logger = (() => {
     const raw = (ctx as unknown as { logger?: unknown }).logger;
     if (typeof raw === "function") {
@@ -239,6 +241,8 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
    */
   const recordOutOfSessionUsage = (appId: string | undefined, chatKey: string, usage: unknown): void => {
     try {
+      // 用量采集统一由「Token 用量」功能块控制：插件关闭时不记新用量。
+      if (!features.has("stats")) return;
       const bot = (appId ? bots.get(appId) : undefined) ?? bots.primary();
       if (!bot) return;
       recordTokenUsage(bot.state.tokenDaily, usage);
@@ -247,39 +251,14 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       logger.warn("[dsh-qqbot] 非会话 token 用量记录失败（不影响主流程）:", error instanceof Error ? error.message : error);
     }
   };
-  // AI 群规审核服务：共享同一份 LLM 服务与模型选择，按群配置启用。
-  const moderationService = new ModerationService(
-    { getLlm: getHostLlm, resolveModel: resolveModelSel },
-    logger,
-  );
-  // 入群 AI 自动审批服务：共享同一份 LLM 服务与模型选择，按群配置启用。
-  const joinApprovalService = new JoinApprovalService(
-    { getLlm: getHostLlm, resolveModel: resolveModelSel },
-    logger,
-  );
-  // 频道 AI 接管服务：共享同一份 LLM 服务与模型选择，按频道配置启用。
-  const guildModerationService = new GuildModerationService(
-    { getLlm: getHostLlm, resolveModel: resolveModelSel },
-    logger,
-  );
-  // 频道 AI 自动回帖服务：新帖/评论@由频道事件直接触发，与审核服务独立配置。
-  const guildReplyService = new GuildReplyService(
-    { getLlm: getHostLlm, resolveModel: resolveModelSel },
-    logger,
-  );
-  // 频道违规词自动处置服务：本地词表匹配（零模型调用），命中即禁言+删除，与 AI 审核独立配置。
-  const guildKeywordService = new GuildKeywordService(logger);
-  // AI 操作助手：群聊 / 频道管理对话框用。本地解析优先，LLM 仅在无法理解时做一次极短路由。
-  const aiOpsService = new AiOpsService({
-    getLlm: getHostLlm,
-    resolveModel: resolveModelSel,
-    getBots: () => bots,
-    moderation: moderationService,
-    joinApproval: joinApprovalService,
-    guildModeration: guildModerationService,
-    guildReply: guildReplyService,
-    logger,
-  });
+  // 可选服务槽：由各功能块（审核 / 频道 / AI 操作等）在启用时注入，关闭时清除。
+  const services: CoreServices = {};
+  const featureListeners = new Set<() => void>();
+  const hooks: QqbotCore["hooks"] = {
+    rawEvent: new Set(),
+    guildMessage: new Set(),
+    ready: new Set(),
+  };
   // tool 模式 AI 脚本生成器：genPrompt 非空的任务由它生成脚本并回填命令。
   const scriptGen: ScriptGenerator = createScriptGenerator({
     store: schedules,
@@ -398,13 +377,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     // content 由「死句子」升级为「任务指令」：模型可自行取数、加工，并决定是否发送。
     return dispatchPrompt(bot, entry, scheduledPromptFor(entry.content, entry), { silentOk: true });
   };
-  // tool 模式：一条「取数 → 加工 → 门控 → 投递」的确定性流水线
-  // （旧的动作注册表调用仍兼容）。返回 skipped 时表示本次未投递，由调度层归还预扣配额。
+  // tool 模式：一条「取数 → 加工 → 门控 → 投递」的确定性流水线。
+  // 返回 skipped 时表示本次未投递，由调度层归还预扣配额。
   const executeTool = async (entry: ScheduleEntry, bot: BotRuntime): Promise<ScheduleSkipResult | void> => {
-    if (!entry.command && entry.tool) {
-      await runScheduledAction(entry.tool, entry.args, { bot, scope: entry.scope, openid: entry.openid, logger });
-      return;
-    }
     const raw = entry.command?.trim();
     // 脚本还在后台生成（保存后异步回填 command）：这轮先跳过，别记成「未配置命令」的失败，
     // 生成完成后下一次触发自然就能跑。
@@ -469,14 +444,16 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
   // （替代客户端轮询）。端点 ws://<host>/qqbot-settings/events，与 RPC 共用鉴权栅栏。
   const wsHub = createWsHub({ logger });
 
+  // 定时执行策略由 schedule 功能块按需接管（未启用时调度器不启动）。
+  const scheduleCallbacks = { generateAndSend, executeTool };
   const scheduler = new Scheduler({
     store: schedules,
     // 区分「未指定 appId」（回落主机器人）与「指定了但机器人不存在/已删除」（返回 undefined，
     // 由调度器记为「机器人不可用」并跳过）——否则定时任务会拿主机器人向目标发送，身份错乱。
     resolveBot: (appId?: string) => (appId ? bots.get(appId) : bots.primary()),
     quota,
-    generateAndSend,
-    executeTool,
+    generateAndSend: (entry, bot) => scheduleCallbacks.generateAndSend(entry, bot),
+    executeTool: (entry, bot) => scheduleCallbacks.executeTool(entry, bot),
     logger,
     // 宿主会话总线：测试执行时监听 session/event 等待真实投递结果
     //（cordis ctx 运行时有 on/off，静态类型缺 off，此处断言）。
@@ -484,9 +461,6 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     // 到点触发结果 → 客户端后台任务面板（文件工作台底部任务按钮）。
     onSendEvent: (info) => wsHub.broadcast(WS_EVENT_SCHED_SEND, info),
   });
-  scheduler.start();
-  // 启动时把遗留的「脚本生成中」任务重新入队（上次进程中断的补偿）。
-  scriptGen.flushPending();
 
   // 每聊天长期记忆 + 投递出箱（可靠性）。
   const memory = new ChatMemoryStore(logger);
@@ -514,6 +488,9 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
   /** 降级期间「事件已丢弃」告警限流（每 60s 一条）。 */
   let runtimeDropWarnAt = 0;
 
+  // 已启用的功能块集合（core 条目常驻；其余由 cordis.patch.yml 的独立条目启停）。
+  const features = new Set<FeatureName>(["core"]);
+
   // 多机器人运行时管理器：所有机器人 / 连接 / 状态的中枢。
   const bots = new BotRuntimeManager({
     logger,
@@ -521,6 +498,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     adminToken,
     resolveSecret,
     resolvePresets,
+    archiveEnabled: () => features.has("archive"),
     onBotsChanged: () => wsHub.broadcast(WS_EVENT_BOTS_CHANGED),
     onEvent: (bot, eventType, payload, deliveryId) => {
       if (!runtime) {
@@ -549,29 +527,11 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       }
     },
     onRawEvent: (bot, eventType, data) => {
-      // 违规词自动处置：私域 MESSAGE_CREATE + 论坛 FORUM_*（本地匹配，零模型调用）。
-      if (eventType === "MESSAGE_CREATE") {
-        void guildKeywordService.reviewChannelMessage(bot, data).catch((error) => {
-          logger.warn("[dsh-qqbot] 违规词处置失败:", error instanceof Error ? error.message : error);
-        });
-      } else if (GuildKeywordService.handlesForum(eventType)) {
-        void guildKeywordService.reviewForum(bot, eventType, data).catch((error) => {
-          logger.warn("[dsh-qqbot] 违规词论坛处置失败:", error instanceof Error ? error.message : error);
-        });
+      let consumed = false;
+      for (const hook of hooks.rawEvent) {
+        if (hook(bot, eventType, data) === true) consumed = true;
       }
-      // 频道自动回帖：私域 MESSAGE_CREATE + 论坛 FORUM_*（SDK 未归一化为 message）。
-      if (eventType === "MESSAGE_CREATE") {
-        void guildReplyService.handleChannelMessage(bot, data).catch((error) => {
-          logger.warn("[dsh-qqbot] 频道新帖回帖失败:", error instanceof Error ? error.message : error);
-        });
-        return;
-      }
-      if (GuildReplyService.handles(eventType)) {
-        void guildReplyService.handleForumEvent(bot, eventType, data).catch((error) => {
-          logger.warn("[dsh-qqbot] 论坛回帖失败:", error instanceof Error ? error.message : error);
-        });
-        return;
-      }
+      if (consumed) return;
       void handleRawEvent(bot, eventType, data).then((outcome) => {
         if (outcome.handled) {
           logger.info(`[dsh-qqbot] 事件 ${eventType} 已处理（机器人 ${bot.appId}${outcome.note ? `：${outcome.note}` : ""}）`);
@@ -583,37 +543,10 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       });
     },
     onGuildMessage: (bot, message) => {
-      // 违规词自动处置（本地词表，零模型调用）；命中即禁言+删除，与 AI 审核并行独立。
-      void guildKeywordService.reviewMessage(bot, message).catch((error) => {
-        logger.warn("[dsh-qqbot] 违规词处置失败:", error instanceof Error ? error.message : error);
-      });
-      void guildModerationService.review({
-        bot,
-        guildId: message.guildId ?? "",
-        channelId: message.channelId ?? "",
-        messageId: message.messageId ?? "",
-        sender: message.senderId ?? "",
-        senderName: message.senderName ?? "",
-        content: message.content ?? "",
-      }).catch((error) => {
-        logger.warn("[dsh-qqbot] 频道 AI 接管处理失败:", error instanceof Error ? error.message : error);
-      });
-      void guildReplyService.handleMessage(bot, {
-        guildId: message.guildId ?? "",
-        channelId: message.channelId ?? "",
-        messageId: message.messageId ?? "",
-        sender: message.senderId ?? "",
-        senderName: message.senderName ?? "",
-        content: message.content ?? "",
-        rawEventType: message.rawEventType,
-        raw: message.raw,
-      }).catch((error) => {
-        logger.warn("[dsh-qqbot] 频道 AI 回帖失败:", error instanceof Error ? error.message : error);
-      });
+      for (const hook of hooks.guildMessage) hook(bot, message);
     },
     onReady: (appId, data) => {
-      const user = (data && typeof data === "object" ? data as { user?: { id?: unknown } } : {}).user;
-      guildReplyService.setBotUser(appId, user?.id);
+      for (const hook of hooks.ready) hook(appId, data);
     },
     onInteraction: (bot, event) => {
       // 审批与交互提问共用 INTERACTION_CREATE，靠各自的 data 前缀区分，先审批后提问。
@@ -630,34 +563,6 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
         });
     },
   });
-
-  // token 用量采集：宿主每个 step 提交一条 assistant/message 事件，data.usage 是
-  // 宿主 dsh-llm 的 TokenUsage（inputTokens/outputTokens/cacheReadTokens/...）。
-  // 一个 turn 可能多条 step，逐条累加；按 sessionId 反查归属机器人后记入其 state。
-  // 事件监听绝不抛错——用量统计失败不能影响会话主流程。
-  const tokenBus = ctx as unknown as {
-    on(event: "session/event", listener: (session: unknown, event: { type: string; data?: unknown }) => void): unknown;
-    off(event: "session/event", listener: (session: unknown, event: { type: string; data?: unknown }) => void): unknown;
-  };
-  const onTokenSessionEvent = (session: unknown, event: { type: string; data?: unknown }) => {
-    if (event?.type !== "assistant/message") return;
-    try {
-      const usage = (event.data as { usage?: unknown } | undefined)?.usage;
-      if (!usage || typeof usage !== "object") return; // 模型未上报用量 → 不记，UI 据此显示「未上报」
-      const sid = sessionIdOf(session);
-      if (!sid) return;
-      const bot = bots.findBySession(sid);
-      if (!bot) return; // 直连模式 / 未绑定会话无归属，跳过
-      recordTokenUsage(bot.state.tokenDaily, usage);
-      // 会话维度：按绑定记录的 scope:openid 归档，反查不到则归到 system:unknown。
-      const target = resolveChatTarget(bot.state, sid);
-      const chatKey = target ? `${target.scope}:${target.openid}` : "system:unknown";
-      recordTokenChat(bot.state.tokenChats, chatKey, usage);
-    } catch (error) {
-      logger.warn("[dsh-qqbot] token 用量采集失败（不影响会话）:", error instanceof Error ? error.message : error);
-    }
-  };
-  tokenBus.on("session/event", onTokenSessionEvent);
 
   // dsh 聊天列表显隐控制（按机器人 hideInDshChat 开关生效）。
   const chatVisibility = createChatVisibility(ctx, logger);
@@ -684,13 +589,6 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     sendReply: (bot, record, text) => directReplySender(bot, record, text),
     onUsage: (bot, chatKey, usage) => recordOutOfSessionUsage(bot.appId, chatKey, usage),
   });
-  // 群消息 AI 价值判断（失败时由规则层回退本地评分）。
-  const groupValueJudge = createGroupValueJudge({
-    getLlm: getHostLlm,
-    resolveModel: resolveModelSel,
-    logger,
-  });
-
   /**
    * 兜底反查：不依赖会话 id 的字面值，而是拿请求里的 agent 去**已知会话的 agent 实例**
    * 上对对象身份（`ctx.agents.get(会话id)` 返回的就是该会话的 Agent）。
@@ -729,147 +627,6 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
   };
 
   /**
-   * 把 DSH 的交互提问（ask_user_question）接到 QQ 侧。
-   *
-   * 背景：DSH 的提问默认只渲染在 Agent 界面（Web GUI）。QQ 会话是在后台跑的，用户
-   * 看不到那张选项卡，turn 就一直等到超时——表现就是「消息卡死」。这里认领 DSH 的
-   * `user-questions/request` 瀑布事件，把选择发到群里 / 单聊里让用户点按钮
-   * （实现见 messaging/user-question.ts）。
-   *
-   * 边界：只认领「能对应到 QQ 聊天」的请求，其余一律 next() 交回界面（不影响你在
-   * Agent 界面里的正常选择）；一旦确认是 QQ 会话就**绝不 next()**（那等于挂死），
-   * 任何异常都退化成「按跳过」的答案让模型自行决定。
-   */
-  const onUserQuestionRequest = async (
-    request: { questions?: unknown; agent?: { sessionId?: unknown; id?: unknown } } | undefined,
-    next: () => Promise<unknown>,
-  ): Promise<unknown> => {
-    const questions = (Array.isArray(request?.questions) ? request.questions : []) as UserQuestionItem[];
-    if (questions.length === 0) return next();
-    const agent = request?.agent;
-    const idFromAgent = typeof agent?.sessionId === "string" ? agent.sessionId
-      : typeof agent?.id === "string" ? agent.id : "";
-    let found = idFromAgent ? chatForSession(idFromAgent) : null;
-    // 字面 id 对不上时，改用「agent 实例身份」反查（见 sessionIdForAgent）。
-    if (!found) {
-      const byIdentity = sessionIdForAgent(agent);
-      if (byIdentity) found = chatForSession(byIdentity);
-    }
-    if (!found || !found.target) {
-      // 诊断用：一条日志给全「谁在问、我们认得哪些会话」，便于一眼定位反查失败的原因。
-      // agent 的自有字段名一并打印——不同宿主版本给的身份字段可能不同，靠它定案。
-      const agentId = typeof agent?.id === "string" ? agent.id : "-";
-      const agentKeys = agent && typeof agent === "object" ? Object.keys(agent).slice(0, 14).join(",") : "-";
-      const reqKeys = request && typeof request === "object" ? Object.keys(request).slice(0, 10).join(",") : "-";
-      const owners = bots.list().map((b) => {
-        const known = [...b.state.recordBySession.keys()];
-        const inRecord = known.includes(idFromAgent) ? "rec✓" : "rec✗";
-        const inChat = [...b.state.chatSession.values()].includes(idFromAgent) ? "chat✓" : "chat✗";
-        const sample = known.length > 0 ? known[known.length - 1]!.slice(0, 8) : "-";
-        return `${b.appId.slice(-4)}:${inRecord}/${inChat}/已知${known.length}(如 ${sample})`;
-      }).join(" | ");
-      logger.info(
-        "[dsh-qqbot] 收到交互提问但认不出是 QQ 会话，交回界面"
-        + `（agent.sessionId=${idFromAgent || "-"} agent.id=${agentId}`
-        + ` agent键=[${agentKeys}] 请求键=[${reqKeys}]`
-        + ` 机器人数=${bots.list().length} ${owners || "-"}）`,
-      );
-      return next();
-    }
-    const { bot, record, target } = found;
-    try {
-      // 提问消息优先走被动回复（不占主动配额）：有凭证就带 msg_id + 递增 msg_seq。
-      // 预算用尽/无凭证时 allocate 返回空对象，退回主动通道。
-      const config = record ? configForGroup(bot.config, target.openid) : bot.config;
-      const role = record && target.scope === "group"
-        ? await botRoleInGroup(bot.client, bot.appId, target.openid, logger)
-        : null;
-      const limit = record
-        ? effectiveReplyLimit(config.maxRepliesPerMessage, record.target.scope, role)
-        : 0;
-      const allocateSendOpts = (): Record<string, unknown> => {
-        if (!record || record.nextSeq > limit) return {};
-        const msgSeq = record.nextSeq++;
-        return { msgId: record.msgId, msgSeq };
-      };
-      logger.info(
-        `[dsh-qqbot] 交互提问转到 QQ chat=${record?.chatKey ?? `${target.scope}:${target.openid}`} 问题数=${questions.length}`,
-      );
-      return await bot.questions.ask(target, { questions, allocateSendOpts });
-    } catch (error) {
-      logger.error("[dsh-qqbot] 交互提问转 QQ 失败，改为按跳过返回:", error);
-      return skipAnswer(questions);
-    }
-  };
-  // 必须 prepend：宿主 Web 回答者以普通 listener 注册在同一 waterfall 上，
-  // 普通注册排在它后面会被它抢先认领——提问就渲染到网页，QQ 侧等到超时。
-  // 抢到最前面后：能认出 QQ 会话就直接认领（绝不 next），认不出才 next() 交回网页。
-  (ctx as unknown as { on?: (name: string, fn: unknown, options?: unknown) => unknown })
-    .on?.("user-questions/request", onUserQuestionRequest, { prepend: true });
-
-  /**
-   * 把宿主 DSH 的「工具调用审批」（approval/request）接到 QQ 侧。
-   *
-   * 为什么必须接管：宿主有**两套**独立的审核瀑布——ask_user_question（上面已接）和
-   * 工具执行前的权限审批（本处）。后者默认由 Web 端 dsh-client-ui-approval 弹「允许/拒绝」
-   * 确认框；QQ 会话在后台跑，用户根本看不到那张框，turn 就一直挂着——表现就是
-   * 「需要审核就卡死、确认页面停在 QQ 上没回执」。
-   *
-   * 边界与 user-questions 一致：只认领能对应到 QQ 会话的请求（prepend 抢在 Web 回答者前），
-   * 一旦确认是 QQ 会话就**绝不 next()**；认不出才交回 Web 界面。任何失败都 fail closed
-   * 返回 rejected，绝不误放行一个 QQ 用户没看到的工具调用。
-   */
-  const onApprovalRequest = async (
-    request: {
-      agent?: { sessionId?: unknown; id?: unknown };
-      toolName?: unknown;
-      reason?: unknown;
-      displayReason?: unknown;
-      callId?: unknown;
-    } | undefined,
-    next: () => Promise<ApprovalOutcome>,
-  ): Promise<ApprovalOutcome> => {
-    const agent = request?.agent;
-    const idFromAgent = typeof agent?.sessionId === "string" ? agent.sessionId
-      : typeof agent?.id === "string" ? agent.id : "";
-    let found = idFromAgent ? chatForSession(idFromAgent) : null;
-    if (!found) {
-      const byIdentity = sessionIdForAgent(agent);
-      if (byIdentity) found = chatForSession(byIdentity);
-    }
-    if (!found || !found.target) {
-      const agentId = typeof agent?.id === "string" ? agent.id : "-";
-      const toolName = typeof request?.toolName === "string" ? request.toolName : "-";
-      logger.info(
-        "[dsh-qqbot] 收到工具审批但认不出是 QQ 会话，交回网页确认框"
-        + `（工具=${toolName} agent.sessionId=${idFromAgent || "-"} agent.id=${agentId}）`,
-      );
-      return next();
-    }
-    const { bot, target } = found;
-    const toolName = typeof request?.toolName === "string" && request.toolName.trim()
-      ? request.toolName.trim().slice(0, 120) : "敏感操作";
-    const why = describeApprovalRequest(request?.reason, request?.displayReason);
-    try {
-      logger.info(
-        `[dsh-qqbot] 工具审批转到 QQ chat=${target.scope}:${target.openid} 工具=${toolName}`,
-      );
-      const decision = await bot.approvals.request(target, {
-        title: `工具审批：${toolName}`,
-        description: why || "机器人请求执行一项敏感操作，请确认是否允许。",
-      });
-      return decisionToOutcome(decision);
-    } catch (error) {
-      logger.error("[dsh-qqbot] 工具审批转 QQ 失败，按拒绝返回（fail closed）:", error);
-      return "rejected";
-    }
-  };
-  // 与 user-questions 同理：必须 prepend 抢在 Web 回答者前，否则审批会渲染到网页，
-  // QQ 侧无人点确认框 → turn 挂死。
-  (ctx as unknown as { on?: (name: string, fn: unknown, options?: unknown) => unknown })
-    .on?.("approval/request", onApprovalRequest, { prepend: true });
-
-  /**
    * 把 webhook 运行时接入消息链路：注册规则后，onEvent 才会把 QQ 事件分发进会话。
    * 冷启动与后台自愈共用，避免「恢复了但规则没注册」这种半可用状态。
    */
@@ -885,8 +642,11 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       schedules,
       memory,
       quota,
-      moderation: moderationService,
-      valueJudge: groupValueJudge,
+      moderation: lazyService(() => services.moderation, (method) =>
+        method === "review" ? Promise.resolve({ actioned: false }) : Promise.resolve(false)) as ModerationService,
+      valueJudge: async (judgeCtx) => (await services.valueJudge?.(judgeCtx)) ?? null,
+      autoReplyEnabled: () => features.has("group"),
+      hasFeature: (name) => features.has(name as any),
       logger,
       WebhookRuleId: ruleId,
     });
@@ -978,8 +738,35 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     },
   });
 
-  // 入群 AI 自动审批：启用配置后由后台每 5 分钟自动扫描一轮，无需在界面手动点「AI 自动审批」。
-  const stopJoinAuto = joinApprovalService.startAuto(bots);
+  // 功能块内核：cordis.patch.yml 的其余条目通过 core.ts 的模块级单例共享本对象。
+  let adminInstance: ReturnType<typeof createAdminService>;
+  const core: QqbotCore = {
+    ctx, logger, bots, gconf, adminToken,
+    wsHub, quota, outbox, memory, schedules, scheduler, scriptGen, qr,
+    get admin() { return adminInstance; },
+    chatVisibility, directChat,
+    runtimeReady: () => Boolean(runtime),
+    getHostLlm, resolveModelSel, resolvePresets, resolveSecret,
+    recordOutOfSessionUsage,
+    chatForSession, sessionIdForAgent,
+    features, services, hooks, scheduleCallbacks,
+    featureDisposers: new Map(),
+    enableFeature(name) {
+      features.add(name);
+      for (const listener of featureListeners) listener();
+      return () => {
+        features.delete(name);
+        for (const listener of featureListeners) listener();
+      };
+    },
+    onFeaturesChanged(listener) {
+      featureListeners.add(listener);
+      return () => { featureListeners.delete(listener); };
+    },
+  };
+  // 任意功能块热启停都即时广播给设置页，让对应页面/卡片立刻隐藏或出现（无需刷新）。
+  core.onFeaturesChanged(() =>
+    wsHub.broadcast(WS_EVENT_FEATURES_CHANGED, { features: [...features] }));
 
   const admin = createAdminService({
     bots,
@@ -989,15 +776,10 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
     scriptGen,
     qr,
     logger,
-    moderation: moderationService,
-    joinApproval: joinApprovalService,
-    guildModeration: guildModerationService,
-    guildReply: guildReplyService,
-    guildKeyword: guildKeywordService,
-    aiOps: aiOpsService,
     memory,
     runtimeReady: () => Boolean(runtime),
     entryConfig,
+    core,
     listModels: async () => {
       try {
         const host = ctx as unknown as {
@@ -1119,6 +901,7 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
       return { defaultPreset: "", items: [] };
     },
   });
+  adminInstance = admin;
 
   // 回复泵：会话 → 来源机器人的 QQ 聊天（含出箱重投与主动配额）。
   // onScheduleSilent：AI 判定本次无需发送时，把跳过原因写回对应定时任务条目。
@@ -1134,8 +917,8 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
   // webhookRuntime 规则（QQ 事件 → 会话）已在 attachRuntime 中注册；
   // 运行时缺失时由 startRuntimeRetry 后台自愈，恢复后会自动补注册。
 
-  // AI 工具：让模型帮忙设置/取消/查看定时消息、发送主动消息与图片、管理长期记忆。
-  const disposeTools = registerQqbotTools(ctx, { bots, store: schedules, scriptGen, memory, aiOps: aiOpsService, logger });
+  // 基础 AI 工具（发送主动消息 / 图片 / 文件 / 语音）；其余工具由对应功能块注册。
+  const disposeTools = registerQqbotTools(ctx, { bots, store: schedules, scriptGen, memory, logger }, "core");
 
   // HTTP 路由：管理端点（status / qr / send）。
   const route = makeQqbotRoutes({ logger, admin });
@@ -1174,29 +957,25 @@ export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig>) {
         "[dsh-qqbot] 已加载但未配置任何机器人：请在 DSH 设置页「QQ 机器人」扫码登录或填写 AppID/AppSecret（也可 dsh-qqbot login）",
       );
     }
-    // 启动时按保留期清理过期归档（默认 0=永久保留，行为不变）。
-    // 多机器人共享归档目录：取最宽松（最大）的保留月数，避免误删别的机器人想留的数据。
-    // 失败只告警，绝不阻塞主流程；sync 完成后 bot.config 才齐全。
-    const retention = Math.max(0, ...bots.list().map((b) => Number(b.config.archiveRetentionMonths) || 0));
-    if (retention <= 0) return;
-    void pruneArchive(retention).then((result) => {
-      if (result.filesDeleted.length) {
-        logger.info(`[dsh-qqbot] 归档保留期清理：删除 ${result.removed} 条记录 / ${result.filesDeleted.length} 个月份文件（保留 ${retention} 个月）`);
-      }
-    }).catch((error) => {
-      logger.warn("[dsh-qqbot] 归档保留期清理失败:", error);
-    });
   });
 
+  // 在 cordis 上发布 `qqbot` 服务槽，独立功能插件通过注入/查询与之联合运行。
+  const disposeCoreSlot = (ctx as unknown as { provide?: (name: string, value?: unknown) => () => void })
+    .provide?.("qqbot", core) ?? (() => {});
+  // 唤醒所有功能块（它们等待 core 就绪后再注册自己的服务/钩子）。
+  publishCore(core);
+  // 插件管理修改 cordis.patch.yml 后即时热启停对应功能块，无需重启宿主。
+  const { startFeatureHotReload } = await import("./infra/plugin-hot-reload.js");
+  const disposeHotReload = startFeatureHotReload(ctx, core, logger);
+
   return async () => {
+    disposeHotReload();
+    publishCore(null);
+    disposeCoreSlot();
     try {
       disposeRoute();
     } catch { /* 已卸载 */ }
     clearInterval(outboxTimer);
-    stopJoinAuto();
-    try {
-      tokenBus.off("session/event", onTokenSessionEvent);
-    } catch { /* 总线已卸载 */ }
     if (runtimeRetryTimer) {
       clearInterval(runtimeRetryTimer);
       runtimeRetryTimer = null;

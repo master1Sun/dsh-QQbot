@@ -6,9 +6,8 @@
  *   dsh-qqbot show    查看已保存凭据（Secret 打码）
  *   dsh-qqbot logout  删除已保存凭据
  */
-import { unlink } from "node:fs/promises";
 import { qrConnect } from "@tencent-connect/qqbot-connector";
-import { credentialsPath, loadCredentials, pluginDataDir, saveCredentials, type StoredCredentials } from "./host/infra/store-file.js";
+import { clearCredentialsFile, credentialsPath, loadCredentials, pluginDataDir, saveCredentials, type StoredCredentials } from "./host/infra/store-file.js";
 import { toShanghaiISO } from "./shared/time.js";
 
 const HELP = [
@@ -67,15 +66,13 @@ async function main(): Promise<void> {
       return;
     }
     case "logout": {
-      const { rm } = await import("node:fs/promises");
-      await rm(credentialsPath(), { force: true });
+      await clearCredentialsFile();
       console.log(`已删除 ${credentialsPath()}（插件下次解析凭据时将回退到配置/环境变量）。`);
       console.log(`数据目录：${pluginDataDir()}`);
       return;
     }
     default:
       console.log(HELP);
-      void unlink;
       void pluginDataDir;
   }
 }

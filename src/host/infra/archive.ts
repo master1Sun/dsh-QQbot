@@ -11,15 +11,12 @@
  *   其它值         -> misc_<chat 的 sha1 前 12 位>/（记录内的 chat 字段仍是原始值）
  * 机器人归属保留在记录内的 bot 字段（多机器人共享同一会话文件，读取/删除时按 bot 过滤）。
  *
- * 兼容：旧版按天文件 archive-YYYY-MM-DD.jsonl（以及更早的按月文件
- * archive-YYYY-MM.jsonl）在首次访问时自动迁移到新结构，原文件移入
- * archive/_legacy/ 留作备份，不删除、不丢数据。
- *
  * 写入失败只告警，不影响收发主流程。
  */
-import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "./db-fs.js";
+import * as realFs from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { pluginDataDir } from "./store-file.js";
 import { toShanghaiISO } from "../../shared/time.js";
 import { removeArchivedMedia, collectArchivedMedia, type ArchivedMedia, type ArchiveMediaKind, type ArchiveMediaMode } from "./archive-media.js";
@@ -56,12 +53,8 @@ export interface ArchiveRecord {
   ts?: string;
 }
 
-const LEGACY_DIRNAME = "_legacy";
-/** 新结构月份文件名：2026-09.jsonl */
+/** 月份文件名：2026-09.jsonl */
 const MONTH_FILE_RE = /^(\d{4}-\d{2})\.jsonl$/;
-/** 旧结构：archive-2026-09-09.jsonl / archive-2026-09.jsonl */
-const OLD_DAY_FILE_RE = /^archive-\d{4}-\d{2}-\d{2}\.jsonl$/;
-const OLD_MONTH_FILE_RE = /^archive-\d{4}-\d{2}\.jsonl$/;
 
 interface MonthFile {
   /** 会话目录名（相对 archive 根目录）。 */
@@ -154,102 +147,9 @@ async function cleanupOrphanMedia(candidates: Set<string>): Promise<void> {
   }
 }
 
-// ── 旧结构迁移 ──────────────────────────────────────────────────────────────
-
-let migration: Promise<void> | null = null;
+// ── 列举 ────────────────────────────────────────────────────────────────────
 
 type Logger = Pick<Console, "warn" | "error">;
-
-/** 全进程只跑一次；任何入口（写入/读取/删除）都会先确保迁移完成。 */
-function ensureMigration(logger?: Logger): Promise<void> {
-  migration ??= migrateLegacyArchives(logger ?? console);
-  return migration;
-}
-
-async function migrateLegacyArchives(logger: Logger): Promise<void> {
-  const root = archiveRoot();
-  let legacy: string[] = [];
-  try {
-    legacy = (await readdir(root)).filter((f) => OLD_DAY_FILE_RE.test(f) || OLD_MONTH_FILE_RE.test(f));
-  } catch {
-    return; // 目录不存在：全新安装，无需迁移
-  }
-  if (legacy.length === 0) return;
-
-  // 先把全部旧记录按目标文件聚合到内存，避免中途失败留下半套新文件。
-  const byTarget = new Map<string, string[]>();
-  for (const file of legacy) {
-    let raw = "";
-    try {
-      raw = await readFile(join(root, file), "utf8");
-    } catch {
-      continue;
-    }
-    // archive-YYYY-MM[-DD].jsonl -> YYYY-MM（8..15 正好是 7 个字符）。
-    // 注意别写成 slice(8, 14)：那会得到 "2026-0"，生成不匹配 MONTH_FILE_RE 的文件名，
-    // 导致「缺 ts 的损坏行」迁移后从列表/读取里彻底消失（旧文件又被移进 _legacy）。
-    const fallbackMonth = file.slice(8, 15);
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let chat = "unknown";
-      let ts = "";
-      try {
-        const rec = JSON.parse(trimmed);
-        if (typeof rec.chat === "string") chat = rec.chat;
-        if (typeof rec.ts === "string") ts = rec.ts;
-      } catch {
-        // 损坏行也照原样迁移，不丢数据
-      }
-      // 月份必须是合法的 YYYY-MM，否则目标文件不会被 listMonthFiles 识别（数据静默不可见）。
-      // ts 与文件名都推不出月份时（极端的损坏行），退到 1970-01 这个显眼的「未知时间」桶。
-      const month = monthOf(ts, fallbackMonth);
-      const safeMonth = /^\d{4}-\d{2}$/.test(month) ? month : "1970-01";
-      const target = monthFile(chatDirName(chat), safeMonth);
-      const bucket = byTarget.get(target.rel) ?? [];
-      bucket.push(trimmed);
-      byTarget.set(target.rel, bucket);
-    }
-  }
-  if (byTarget.size === 0) return;
-
-  try {
-    const writtenDirs = new Set<string>();
-    for (const [rel, lines] of byTarget) {
-      const chatDir = rel.slice(0, rel.indexOf("/"));
-      if (!writtenDirs.has(chatDir)) {
-        await mkdir(join(root, chatDir), { recursive: true });
-        writtenDirs.add(chatDir);
-      }
-      const path = join(root, chatDir, rel.slice(rel.indexOf("/") + 1));
-      // 按整行去重：既对比文件里已有的内容（迁移中断重跑安全），也去掉本批内的重复行。
-      const seen = new Set(await readLines(path));
-      const fresh: string[] = [];
-      for (const l of lines) {
-        if (seen.has(l)) continue;
-        seen.add(l);
-        fresh.push(l);
-      }
-      if (fresh.length) await appendFile(path, `${fresh.join("\n")}\n`, "utf8");
-    }
-    // 全部写成功后才把旧文件移入备份目录（保留可回滚，不在读取范围内）。
-    const backupDir = join(root, LEGACY_DIRNAME);
-    await mkdir(backupDir, { recursive: true });
-    for (const file of legacy) {
-      const dest = join(backupDir, file);
-      try {
-        await rm(dest, { force: true });
-        await rename(join(root, file), dest);
-      } catch {
-        // 单个文件移动失败：保留在根目录，下次迁移会靠整行去重安全重试
-      }
-    }
-    logger.warn(`[dsh-qqbot] 归档迁移：${legacy.length} 个旧文件已按「会话/月份」拆为 ${byTarget.size} 个文件，旧文件备份至 archive/${LEGACY_DIRNAME}/`);
-  } catch (error) {
-    logger.warn("[dsh-qqbot] 归档迁移失败（保留旧文件，下次重试）:", error);
-    migration = null;
-  }
-}
 
 /** 列举所有 `<会话目录>/YYYY-MM.jsonl`（月份倒序，便于「最近记录」优先读新文件）。 */
 async function listMonthFiles(): Promise<MonthFile[]> {
@@ -258,7 +158,7 @@ async function listMonthFiles(): Promise<MonthFile[]> {
   let dirs: string[] = [];
   try {
     dirs = (await readdir(root, { withFileTypes: true }))
-      .filter((d) => d.isDirectory() && d.name !== LEGACY_DIRNAME)
+      .filter((d) => d.isDirectory())
       .map((d) => d.name);
   } catch {
     return out;
@@ -294,12 +194,16 @@ export class Archiver {
     this.#bot = bot;
   }
 
+  /** 归档总开关是否打开。 */
+  isEnabled(): boolean {
+    return this.#enabled();
+  }
+
   async append(record: ArchiveRecord): Promise<void> {
     if (!this.#enabled()) return;
     const ts = record.ts ?? toShanghaiISO(new Date());
     const line = `${JSON.stringify({ ts, ...(this.#bot ? { bot: this.#bot } : {}), ...record })}\n`;
     try {
-      await ensureMigration(this.#logger);
       const target = monthFile(chatDirName(record.chat), ts.slice(0, 7));
       await mkdir(join(archiveRoot(), target.chatDir), { recursive: true });
       await appendFile(target.path, line, "utf8");
@@ -325,7 +229,6 @@ export class Archiver {
     const chat = typeof opts.chat === "string" ? opts.chat : "";
     const messageId = typeof opts.messageId === "string" ? opts.messageId : "";
     if (!chat || !messageId) return false;
-    await ensureMigration(this.#logger);
     const dir = chatDirName(chat);
     const files = (await listMonthFiles()).filter((f) => f.chatDir === dir);
     for (const file of files) {
@@ -434,7 +337,6 @@ export async function listArchiveChats(opts: { bot?: string; limit?: number } = 
   chats: ArchivedChat[];
   moreAvailable: boolean;
 }> {
-  await ensureMigration();
   const bot = typeof opts.bot === "string" ? opts.bot : "";
   // limit 表示「最多返回多少个会话」（不是扫描条数）：必须扫完全部记录，否则
   // 归档一多（>2000 条）就会静默少算条数、丢掉较早的月份和会话。
@@ -516,7 +418,7 @@ export async function listArchiveChats(opts: { bot?: string; limit?: number } = 
   return { chats, moreAvailable: map.size > chats.length };
 }
 
-/** 归档磁盘占用按用途分类：消息记录（会话目录 + _legacy）与三类媒体。 */
+/** 归档磁盘占用按用途分类：消息记录与三类媒体。 */
 export interface ArchiveStorageKinds {
   messages: number;
   images: number;
@@ -524,8 +426,54 @@ export interface ArchiveStorageKinds {
   files: number;
 }
 
-/** 递归统计归档目录占用的磁盘字节数与文件数（含月份文件 + 媒体 + _legacy）。 */
+/** 路径是否落在插件数据目录内（数据库虚拟文件系统）。 */
+function isVirtualArchivePath(p: string): boolean {
+  const rel = relative(resolve(pluginDataDir()), resolve(p));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/** 真实磁盘目录占用统计。 */
+async function realStorage(dir: string): Promise<{ bytes: number; files: number }> {
+  let bytes = 0;
+  let files = 0;
+  let entries: import("node:fs").Dirent[] = [];
+  try {
+    entries = await realFs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return { bytes: 0, files: 0 };
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    try {
+      if (entry.isDirectory()) {
+        const sub = await realStorage(path);
+        bytes += sub.bytes;
+        files += sub.files;
+      } else if (entry.isFile()) {
+        bytes += (await realFs.stat(path)).size;
+        files += 1;
+      }
+    } catch {
+      // 单个文件不可读：跳过
+    }
+  }
+  return { bytes, files };
+}
+
+/** 递归统计归档目录占用的磁盘字节数与文件数（含月份文件 + 媒体）。 */
 async function archiveStorage(dir = archiveRoot()): Promise<{ bytes: number; files: number }> {
+  const total = await dbArchiveStorage(dir);
+  if (isVirtualArchivePath(dir)) {
+    for (const name of ["images", "videos", "files"]) {
+      const sub = await realStorage(join(dir, name));
+      total.bytes += sub.bytes;
+      total.files += sub.files;
+    }
+  }
+  return total;
+}
+
+async function dbArchiveStorage(dir: string): Promise<{ bytes: number; files: number }> {
   let bytes = 0;
   let files = 0;
   let entries: import("node:fs").Dirent[] = [];
@@ -538,7 +486,7 @@ async function archiveStorage(dir = archiveRoot()): Promise<{ bytes: number; fil
     const path = join(dir, entry.name);
     try {
       if (entry.isDirectory()) {
-        const sub = await archiveStorage(path);
+        const sub = await dbArchiveStorage(path);
         bytes += sub.bytes;
         files += sub.files;
       } else if (entry.isFile()) {
@@ -554,25 +502,31 @@ async function archiveStorage(dir = archiveRoot()): Promise<{ bytes: number; fil
 
 /**
  * 按用途统计归档磁盘占用：顶层 images / videos / files 目录各归其类，
- * 其余（group_* / c2c_* / _legacy / 散落旧文件）合并为消息记录。
- * 只递归一层顶层，媒体目录内部直接交给 archiveStorage 汇总，避免重复计数。
+ * 其余（group_* / c2c_* / 散落文件）合并为消息记录。
  */
 export async function archiveStorageKinds(root = archiveRoot()): Promise<ArchiveStorageKinds> {
   const kinds: ArchiveStorageKinds = { messages: 0, images: 0, videos: 0, files: 0 };
-  let entries: import("node:fs").Dirent[] = [];
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
-    return kinds;
+  const virtual = isVirtualArchivePath(root);
+  const entries = new Map<string, boolean>();
+  const lists = await Promise.all([
+    readdir(root, { withFileTypes: true }).catch(() => [] as import("node:fs").Dirent[]),
+    virtual ? realFs.readdir(root, { withFileTypes: true }).catch(() => [] as import("node:fs").Dirent[]) : Promise.resolve([] as import("node:fs").Dirent[]),
+  ]);
+  for (const list of lists) {
+    for (const e of list) {
+      if (!entries.has(e.name)) entries.set(e.name, e.isDirectory());
+    }
   }
-  for (const entry of entries) {
-    const name = entry.name;
+  for (const [name, isDir] of entries) {
     const kind: keyof ArchiveStorageKinds = name === "images" ? "images" : name === "videos" ? "videos" : name === "files" ? "files" : "messages";
+    const path = join(root, name);
     try {
-      if (entry.isDirectory()) {
-        kinds[kind] += (await archiveStorage(join(root, name))).bytes;
-      } else if (entry.isFile()) {
-        kinds[kind] += (await stat(join(root, name))).size;
+      if (!isDir) {
+        kinds[kind] += (await stat(path)).size;
+      } else if (kind !== "messages" && virtual) {
+        kinds[kind] += (await realStorage(path)).bytes;
+      } else {
+        kinds[kind] += (await dbArchiveStorage(path)).bytes;
       }
     } catch {
       // 单个目录/文件不可读：跳过
@@ -598,7 +552,7 @@ export interface ArchiveStats {
     kinds: { inbound: number; reply: number; proactive: number };
     lastAt: string;
   }>;
-  /** 归档目录占用磁盘字节数（含媒体与 _legacy）。 */
+  /** 归档目录占用磁盘字节数（含媒体）。 */
   bytes: number;
   /** 归档目录文件数。 */
   files: number;
@@ -610,7 +564,6 @@ export interface ArchiveStats {
 
 /** 运营总览用：一次扫描聚合归档的消息分类、会话来源、月份与活跃会话。 */
 export async function archiveStats(bot = ""): Promise<ArchiveStats> {
-  await ensureMigration();
   const kinds = { inbound: 0, reply: 0, proactive: 0 };
   const scopes = { group: 0, c2c: 0 };
   const today = { inbound: 0, reply: 0, proactive: 0 };
@@ -694,7 +647,6 @@ export async function archiveStats(bot = ""): Promise<ArchiveStats> {
  * bot 非空时只返回该机器人的记录。
  */
 export async function readArchiveChat(opts: { bot?: string; chat?: string; month?: string; limit?: number; offset?: number; order?: "desc" | "asc" } = {}): Promise<ArchiveReadResult & { total: number }> {
-  await ensureMigration();
   const bot = typeof opts.bot === "string" ? opts.bot : "";
   const chat = typeof opts.chat === "string" ? opts.chat : "";
   if (!chat) return { records: [], moreAvailable: false, daysRead: 0, total: 0 };
@@ -731,7 +683,6 @@ export async function readArchiveChat(opts: { bot?: string; chat?: string; month
  * 未指定 month 时删除该会话所有月份。按 bot 过滤，其它机器人的记录保留。
  */
 export async function removeArchiveChat(opts: { bot?: string; chat?: string; month?: string } = {}): Promise<{ removed: number; filesDeleted: string[] }> {
-  await ensureMigration();
   const bot = typeof opts.bot === "string" ? opts.bot : "";
   const chat = typeof opts.chat === "string" ? opts.chat : "";
   const month = typeof opts.month === "string" && /^\d{4}-\d{2}$/.test(opts.month) ? opts.month : "";
@@ -816,7 +767,6 @@ export interface PruneArchiveResult {
 export async function pruneArchive(retentionMonths: number, now = new Date(), shanghaiOffsetMs = 8 * 3600 * 1e3): Promise<PruneArchiveResult> {
   const cutoffKey = archiveCutoffMonth(now, retentionMonths, shanghaiOffsetMs);
   if (!cutoffKey) return { removed: 0, filesDeleted: [] };
-  await ensureMigration();
   const expired = (await listMonthFiles()).filter((f) => f.month < cutoffKey);
   if (expired.length === 0) return { removed: 0, filesDeleted: [] };
 

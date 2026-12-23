@@ -8,16 +8,16 @@ import { h, t } from "./i18n/index.js";
 import type { Option, Reply, Tone } from "./types.js";
 
 /** 在线状态胶囊 */
-export function OnlineBadge(props: { tone: Tone; text: string }) {
+export function OnlineBadge(props: { tone: Tone; text: string; busy?: boolean }) {
   return h("span", { className: "qbot-onlineBadge" },
-    h("span", { className: "qbot-stateDot", "data-tone": props.tone }),
+    h("span", { className: `qbot-stateDot${props.busy ? " is-busy" : ""}`, "data-tone": props.tone }),
     props.text);
 }
 
 /** 状态标签：圆点 + 文案（dim-stateLabel）。 */
-export function StateLabel(props: { tone: Tone; text: string }) {
+export function StateLabel(props: { tone: Tone; text: string; busy?: boolean }) {
   return h("span", { className: "qbot-stateLabel" },
-    h("span", { className: "qbot-stateDot", "data-tone": props.tone }),
+    h("span", { className: `qbot-stateDot${props.busy ? " is-busy" : ""}`, "data-tone": props.tone }),
     props.text);
 }
 

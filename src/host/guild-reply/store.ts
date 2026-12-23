@@ -7,7 +7,7 @@
  *
  * once=true 时，同一个主题 / 帖子 / 文字消息只自动回一次；进程重启后依然有效。
  */
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
 

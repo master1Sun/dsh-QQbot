@@ -1,10 +1,7 @@
 /**
  * 归档媒体落地（图片 / 视频 / 文件的本地副本）。
  *
- * 背景：QQ 平台下发的附件地址是带签名的临时链接（数分钟即失效），直接存进
- * 归档 JSONL 的话，事后回看只能看到「曾经有张图」，看不到图本身。因此
- * 收到媒体时把它下载一份到本地，按类型分目录：
- *
+ * 按类型落到磁盘目录（与 qqbot.db 同级的 archive 目录）：
  *   ~/.dsh/qqbot/archive/images/<hash>.<ext>
  *   ~/.dsh/qqbot/archive/videos/<hash>.<ext>
  *   ~/.dsh/qqbot/archive/files/<hash>.<ext>
@@ -14,10 +11,9 @@
  *
  * 设计要点：
  *  - 按 URL 哈希命名：同一份媒体重复到达不会重复落盘（幂等）；
- *  - 落地失败（网络/超限）不抛错，只是不产生 media 记录——归档是审计轨迹，
- *    绝不能因为一个附件下载失败而丢整条消息；
+ *  - 落地失败（网络/超限）不抛错，只是不产生 media 记录；
  *  - 单个体积上限：图片 8MB、视频 64MB、文件 32MB；超时 15s/30s；
- *  - 语音不落地（只留文件名与类型，见 note），语音内容无回看价值且体积大。
+ *  - 语音不落地（只留文件名与类型，见 note）。
  */
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";

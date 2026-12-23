@@ -239,10 +239,3 @@ export function sumChatSummaries(summaries: TokenChatSummary[]): Record<TokenPer
   })));
   return { day: pick("day"), month: pick("month"), all: pick("all") };
 }
-
-/** 把全局按天表转换成会话明细（历史数据兜底：整表归到 system:legacy）。 */
-export function legacyChatFromDaily(daily: Record<string, TokenDaily>): Record<string, TokenChatDaily> {
-  const keys = Object.keys(daily);
-  if (!keys.length) return {};
-  return { "system:legacy": { chatKey: "system:legacy", scope: "system", days: { ...daily } } };
-}

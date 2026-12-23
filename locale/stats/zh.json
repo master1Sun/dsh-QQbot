@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "QQ 机器人 · Token 用量",
+    "description": "记录模型 Token 用量与按会话统计，独立展示在「Token 用量」页。"
+  }
+}

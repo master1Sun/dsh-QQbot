@@ -5,8 +5,9 @@
  * 左栏据此拆成「群聊会话」「私聊会话」两组，每组带类型徽标与条数；名称分别走
  * 群资料接口与平台用户资料接口补齐，失败回退 openid。
  *
- * 群聊会话不只列有记忆的：配置白名单、按群覆盖、归档里出现过的群都算「已加入」，
- * 即使记忆为空也显示（条数 0，点进去可直接新增记忆）。QQ 官方没有列出机器人所在群的接口。
+ * 群聊会话不只列有记忆的：配置白名单、按群覆盖、会话目录（chats.list）里登记过的群
+ * 都算「已加入」，即使记忆为空也显示（条数 0，点进去可直接新增记忆）；
+ * 会话目录独立于消息归档，归档插件关闭时依然可用。QQ 官方没有列出机器人所在群的接口。
  *
  * 嵌在右栏里跑（embedded），数据来自 memory.chats / memory.list / memory.add /
  * memory.update / memory.remove / memory.clear 等 RPC。
@@ -69,22 +70,22 @@ export function MemoryManager(props: {
     try {
       const res = await rpcCall("memory.chats");
       const remembered = (res.ok ? (val(res)?.chats ?? []) : []) as MemoryChat[];
-      // 已加入的群：配置白名单 + 按群覆盖 + 归档里出现过的群。QQ 没有「列出所在群」的接口，
-      // 这三处是本地能拿到的全部群来源；去重后按最近归档时间倒序，没记忆的也占位显示。
+      // 已加入的群：配置白名单 + 按群覆盖 + 会话目录（独立于消息归档插件）。
+      // 会话目录由入站消息持续登记，归档插件关闭时这里依然能列出机器人在群里。
       const configIds = [...(groups ?? []), ...(overrideIds ?? [])].filter((id) => id && id !== "*");
-      let archiveIds: string[] = [];
+      let registeredIds: string[] = [];
       if (appId) {
         try {
-          const ar = await rpcCall("platform.archiveChats", { appId });
-          if (ar.ok) {
-            archiveIds = ((val(ar)?.chats ?? []) as Array<{ scope?: string; openid?: string }>)
+          const cr = await rpcCall("chats.list", { appId });
+          if (cr.ok) {
+            registeredIds = ((val(cr)?.chats ?? []) as Array<{ scope?: string; openid?: string }>)
               .filter((c) => c.scope === "group" && c.openid)
               .map((c) => c.openid as string);
           }
-        } catch { /* 归档拉取失败不影响已有记忆展示 */ }
+        } catch { /* 会话目录拉取失败不影响已有记忆展示 */ }
       }
       const seen = new Set<string>(remembered.map((c) => c.chatKey));
-      const extras = [...new Set([...configIds, ...archiveIds])]
+      const extras = [...new Set([...configIds, ...registeredIds])]
         .filter((id) => !seen.has(`group:${id}`))
         .map((id) => ({ chatKey: `group:${id}`, count: 0 }));
       setChats([...remembered, ...extras]);

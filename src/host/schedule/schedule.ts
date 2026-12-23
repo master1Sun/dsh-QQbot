@@ -127,10 +127,6 @@ export interface ScheduleEntry {
   createdBy?: string;
   /** 归属机器人 AppID（缺省走主机器人）。 */
   appId?: string;
-  /** 旧版遗留：聊天命令直接给的命令行（tool 模式兼容字段）。 */
-  tool?: string;
-  /** 旧版遗留：动作参数（tool 模式经动作注册表执行时使用）。 */
-  args?: Record<string, unknown>;
   /** 下次触发时刻（上海时区 ISO）。 */
   nextRunAt?: string;
   lastSentAt?: string;
@@ -146,7 +142,6 @@ export interface ScheduleAddInput {
   mode?: string;
   content?: string;
   command?: string;
-  tool?: string;
   genPrompt?: string;
   cwd?: string;
   timeoutMs?: unknown;
@@ -240,7 +235,7 @@ export class ScheduleStore {
     if (this.#loaded) return this.#entries;
     const data = await readStoreJson<unknown[]>(SCHEDULES_PATH());
     const valid = Array.isArray(data)
-      ? (data as ScheduleEntry[]).filter((e) => e && e.id && e.openid && (e.content || e.command || e.tool || e.genPrompt))
+      ? (data as ScheduleEntry[]).filter((e) => e && e.id && e.openid && (e.content || e.command || e.genPrompt))
       : [];
     if (Array.isArray(data) && valid.length !== data.length) {
       this.#logger.warn(`[dsh-qqbot] 定时消息文件存在 ${data.length - valid.length} 条无效记录，已忽略`);
@@ -283,7 +278,6 @@ export class ScheduleStore {
     if (!type) return { ok: false, error: "type 必须是 daily / interval / cron / at 之一" };
     const mode = input.mode === "ai" ? "ai" : input.mode === "tool" ? "tool" : "text";
     let content = input.content?.toString() ?? "";
-    const legacyTool = typeof input.tool === "string" && input.tool.trim() ? input.tool.trim() : "";
     const genPrompt = input.genPrompt?.toString().trim() ?? "";
     const parsePrompt = input.parsePrompt?.toString().trim() ?? "";
     // 任务契约：对 ai / tool 两种「由模型判断」的模式生效，长度做上限保护。
@@ -297,7 +291,7 @@ export class ScheduleStore {
       if (content.length > 2e3) return { ok: false, error: "内容过长（上限 2000 字）" };
     } else {
       const cmd = input.command?.toString().trim() ?? "";
-      if (!cmd && !legacyTool && !genPrompt) {
+      if (!cmd && !genPrompt) {
         return { ok: false, error: "工具模式必须填写要执行的命令（如 python C:/scripts/report.py），或填写 AI 脚本描述词" };
       }
       if (genPrompt.length > 2e3) return { ok: false, error: "AI 脚本描述词过长（上限 2000 字）" };
@@ -379,7 +373,7 @@ export class ScheduleStore {
       at,
       weekdays,
       mode,
-      content: mode === "tool" ? input.command?.toString() ?? input.content?.toString() ?? legacyTool ?? genPrompt : content,
+      content: mode === "tool" ? input.command?.toString() ?? input.content?.toString() ?? genPrompt : content,
       // 保存即规范化：解释器与脚本扩展名不匹配（如 powershell -File xxx.vbs）时改写为正确解释器。
       command: mode === "tool" && input.command ? normalizeScriptCommand(input.command.toString()) ?? input.command.toString().trim() : void 0,
       genPrompt: genPrompt || void 0,

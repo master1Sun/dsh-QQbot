@@ -2,7 +2,8 @@
  * 配置清单弹窗：把当前机器人的全部可配置字段以 JSON 形式展示，用户可直接编辑并保存写回。
  *
  * 能力：
- *  - 打开时拉取 config.get 的生效配置，序列化成格式化 JSON（含全部 54 个字段）；
+ *  - 打开时拉取 config.get 的生效配置，序列化成格式化 JSON（含全部 60 个字段）；
+ *    设置页只展示小白基础项，其余进阶项保持推荐默认值，在这里按 JSON 精确配置；
  *  - 左侧 JSON 编辑器带行号，实时校验：JSON 语法 / 顶层结构 / 未知字段 /
  *    类型 / 枚举 / 数值区间 / 按群覆盖结构，逐条列出「哪个字段、错在哪」；
  *  - 点击错误条目自动定位到编辑器里对应的行；
@@ -12,6 +13,7 @@
 import * as React from "react";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
 import { confirmDlg, errText, val } from "../ui.js";
+import { clearToast, showToast } from "../toast.js";
 import type { RpcCall } from "../types.js";
 import {
   CONFIG_FIELDS, CONFIG_GROUPS, expectText, parseAndValidate,
@@ -89,7 +91,6 @@ export function ConfigManifestDialog(props: {
   const [loading, setLoading] = React.useState(true);
   const [loadErr, setLoadErr] = React.useState("");
   const [saving, setSaving] = React.useState(false);
-  const [notice, setNotice] = React.useState<{ tone: "error" | "success"; text: string } | null>(null);
   const [query, setQuery] = React.useState("");
   const [collapsed, setCollapsed] = React.useState<Record<string, boolean>>({});
   /** 刚从右侧帮助点过来的行号：行号槽亮一下，1.8 秒后自动熄。 */
@@ -101,7 +102,7 @@ export function ConfigManifestDialog(props: {
   const load = React.useCallback(async () => {
     setLoading(true);
     setLoadErr("");
-    setNotice(null);
+    clearToast();
     try {
       const res = await rpcCall("config.get", { appId });
       if (!res.ok) {
@@ -143,13 +144,6 @@ export function ConfigManifestDialog(props: {
     }
     return lines;
   }, [text, issues]);
-
-  // 提示自动收起。
-  React.useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 6000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
 
   React.useEffect(() => {
     if (!hitLine) return;
@@ -211,22 +205,22 @@ export function ConfigManifestDialog(props: {
 
   const save = async () => {
     if (!result.ok || issues.length > 0) {
-      setNotice({ tone: "error", text: t("manifest.validateBeforeSave") });
+      showToast(t("manifest.validateBeforeSave"), { tone: "error" });
       return;
     }
     setSaving(true);
-    setNotice(null);
+    clearToast();
     try {
       const res = await rpcCall("config.save", { appId, ...(result.value ?? {}) });
       if (!res.ok) {
-        setNotice({ tone: "error", text: errText(res.error) });
+        showToast(errText(res.error), { tone: "error" });
         return;
       }
       setBaseline(text);
       onSaved();
       onClose();
     } catch (e) {
-      setNotice({ tone: "error", text: e instanceof Error ? e.message : String(e) });
+      showToast(e instanceof Error ? e.message : String(e), { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -325,10 +319,14 @@ export function ConfigManifestDialog(props: {
         h("section", { className: "qbot-cmEditorPane" },
           h("div", { className: "qbot-cmPaneHead" },
             h("strong", null, t("manifest.editorTitle")),
-            h("span", { className: `qbot-cmStatus${issues.length ? " is-error" : " is-ok"}` },
-              issues.length
-                ? fmt("manifest.issueCount", String(issues.length))
-                : fmt("manifest.validCount", String(Object.keys(result.value ?? {}).length)))),
+            h("div", { className: "qbot-cmPaneHeadRight" },
+              !issues.length && !loading
+                ? h("span", { className: "qbot-cmOkHint" }, t("manifest.noIssue"))
+                : null,
+              h("span", { className: `qbot-cmStatus${issues.length ? " is-error" : " is-ok"}` },
+                issues.length
+                  ? fmt("manifest.issueCount", String(issues.length))
+                  : fmt("manifest.validCount", String(Object.keys(result.value ?? {}).length))))),
 
           h("div", { className: "qbot-cmCodeWrap" },
             h("div", { className: "qbot-cmGutter", ref: gutterRef },
@@ -350,7 +348,7 @@ export function ConfigManifestDialog(props: {
               },
             })),
 
-          // 校验结果列表
+          // 校验结果列表（只在有问题时显示；通过时的提示已移到标题行右侧）
           issues.length
             ? h("div", { className: "qbot-cmIssues", role: "alert" },
                 issues.map((issue, i) =>
@@ -362,7 +360,7 @@ export function ConfigManifestDialog(props: {
                   },
                     h("span", { className: "qbot-cmIssuePath" }, issue.path || t("manifest.jsonRoot")),
                     h("span", { className: "qbot-cmIssueMsg" }, issueText(issue, lang)))))
-            : h("div", { className: "qbot-cmIssues is-empty" }, t("manifest.noIssue"))),
+            : null),
 
         h("section", { className: "qbot-cmHelpPane" },
           h("div", { className: "qbot-cmPaneHead" },
@@ -385,9 +383,7 @@ export function ConfigManifestDialog(props: {
       // ── 底部 ──
       h("div", { className: "qbot-modalFoot qbot-cmFoot" },
         h("div", { className: "qbot-cmFootLeft" },
-          notice
-            ? h("p", { className: notice.tone === "error" ? "qbot-footError" : "qbot-footOk", role: "alert" }, notice.text)
-            : h("span", { className: "qbot-hint" }, dirty ? t("manifest.unsavedHint") : t("manifest.saveHint"))),
+          h("span", { className: "qbot-hint" }, dirty ? t("manifest.unsavedHint") : t("manifest.saveHint"))),
         h("div", { className: "qbot-viewActions" },
           h("button", {
             className: "qbot-btn", type: "button",

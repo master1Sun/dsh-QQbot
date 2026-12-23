@@ -8,12 +8,10 @@ import type { AdminDeps } from "../deps.js";
 import { normalizeConfig } from "../../moderation/store.js";
 
 export function createGroupModHandlers(d: AdminDeps): Record<string, (payload: any) => any> {
-const { moderation, joinApproval, primaryAppId } = d;
+const { primaryAppId } = d;
   // ── AI 群规审核（配置读写 / 日志 / 手动测试） ────────────────────────────────
-  const moderationRequire = () => {
-    if (!moderation) return null;
-    return moderation;
-  };
+  // 服务由功能块在运行期动态装配，必须在每次调用时实时读取，不能创建时解构。
+  const moderationRequire = () => d.moderation ?? null;
 
   const moderationGet = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
     const svc = moderationRequire();
@@ -66,10 +64,7 @@ const { moderation, joinApproval, primaryAppId } = d;
   };
 
   // ── 入群 AI 自动审批（配置读写 / 执行 / 日志） ────────────────────────────
-  const joinApprovalRequire = () => {
-    if (!joinApproval) return null;
-    return joinApproval;
-  };
+  const joinApprovalRequire = () => d.joinApproval ?? null;
 
   const joinApprovalGet = async (payload: { appId?: unknown; groupOpenid?: unknown }) => {
     const svc = joinApprovalRequire();

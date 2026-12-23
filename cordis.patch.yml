@@ -1,4 +1,28 @@
-# dsh-qqbot bundle patch：把插件挂进 web profile
+# dsh-qqbot bundle patch：每个功能模块是独立插件包（@sunjuntao/dsh-qqbot-<feature>），
+# 以 cordis 插槽方式插入，彼此独立、共同依赖基础连接，开启后自动联合运行。
+# 每个功能包自带 host 入口与客户端 UI 模块，插件启用时 UI 才随模块加载。
+# 「频道管理」「配置清单」「小鲸鱼余额挂件」默认关闭，需要时在插件管理中开启。
 - insert:
     - id: qqbot
       name: '@sunjuntao/dsh-qqbot'
+      config: { feature: core }
+    - id: qqbot-group
+      name: '@sunjuntao/dsh-qqbot-group'
+    - id: qqbot-guild
+      name: '@sunjuntao/dsh-qqbot-guild'
+      disabled: true
+    - id: qqbot-stats
+      name: '@sunjuntao/dsh-qqbot-stats'
+    - id: qqbot-schedule
+      name: '@sunjuntao/dsh-qqbot-schedule'
+    - id: qqbot-memory
+      name: '@sunjuntao/dsh-qqbot-memory'
+    - id: qqbot-archive
+      name: '@sunjuntao/dsh-qqbot-archive'
+    - id: qqbot-manifest
+      name: '@sunjuntao/dsh-qqbot-manifest'
+      disabled: true
+    # 独立挂载的小鲸鱼余额挂件，完全独立于 QQ 机器人基础连接，默认关闭
+    - id: qqbot-whale
+      name: '@sunjuntao/dsh-qqbot/plugins/whale'
+      disabled: true

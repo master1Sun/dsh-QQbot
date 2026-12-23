@@ -33,6 +33,13 @@ export interface AiOpsDeps {
   joinApproval?: JoinApprovalService;
   guildModeration?: GuildModerationService;
   guildReply?: GuildReplyService;
+  /** 动态读取可选服务（功能块按需启停时由 core.services 提供）。 */
+  getServices?: () => {
+    moderation?: ModerationService;
+    joinApproval?: JoinApprovalService;
+    guildModeration?: GuildModerationService;
+    guildReply?: GuildReplyService;
+  };
   logger: Pick<Console, "info" | "warn" | "error">;
 }
 
@@ -262,7 +269,8 @@ export class AiOpsService {
 
   /** 执行意图：全部复用 QqApiClient / AI 服务 store，不新增 OpenAPI 逻辑。 */
   async #execute(req: AiChatRequest, action: AiAction): Promise<{ ok: boolean; reply: string; data?: unknown; error?: string }> {
-    const { getBots, moderation, joinApproval, guildModeration, guildReply } = this.#deps;
+    const { getBots, getServices } = this.#deps;
+    const { moderation, joinApproval, guildModeration, guildReply } = getServices?.() ?? this.#deps;
     const bots = getBots();
     const bot = (req.appId ? bots.get(req.appId) : undefined) ?? bots.primary();
     if (!bot) return { ok: false, reply: "没有可用的机器人，请先在「连接与移除」里添加。" };

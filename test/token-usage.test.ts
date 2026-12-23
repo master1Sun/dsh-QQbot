@@ -17,7 +17,6 @@ import {
   sumTokenDays,
   summarizeTokenChats,
   sumChatSummaries,
-  legacyChatFromDaily,
   ZERO_TOKEN_DAILY,
 } from "../src/host/infra/token-usage.js";
 
@@ -238,11 +237,4 @@ test("sumChatSummaries：把会话列表汇总成三时段总量", () => {
   assert.equal(periods.day.total, 165);
   assert.equal(periods.day.input, 110);
   assert.equal(periods.day.steps, 2);
-});
-
-test("legacyChatFromDaily：整表归到 system:legacy，空表返回空", () => {
-  const got = legacyChatFromDaily({ "2026-12-22": { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, steps: 1 } });
-  assert.equal(got["system:legacy"]!.scope, "system");
-  assert.equal(got["system:legacy"]!.days["2026-12-22"]!.input, 100);
-  assert.deepEqual(legacyChatFromDaily({}), {});
 });

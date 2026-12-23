@@ -11,7 +11,7 @@ import * as React from "react";
 import { fmt, h, t } from "../i18n/index.js";
 import { COOLDOWN_OPTIONS, cooldownLabel } from "../meta.js";
 import { TextArea } from "../ui.js";
-import { OpenIdPicker, useArchiveChats } from "../id-picker.js";
+import { OpenIdPicker, useRegisteredChats } from "../id-picker.js";
 import type { RpcCall } from "../types.js";
 
 /** 覆盖编辑草稿：字符串形态（空串=跟随默认；开关用 on/off/空）。 */
@@ -79,7 +79,7 @@ export function OverrideDialog(props: {
   const [error, setError] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   // 归档会话聚合：群 openid 下拉候选（id + 最近发言者名称）。
-  const archiveChats = useArchiveChats(rpcCall, appId);
+  const registeredChats = useRegisteredChats(rpcCall, appId);
 
   // 内联错误条统一 8 秒后自动收起（与其他 notice 行为一致）；
   // 校验类错误会由用户下一次输入（setOverrideField）立即清掉，不会「说什么都没反应」。
@@ -193,14 +193,14 @@ export function OverrideDialog(props: {
     ovGroup("identity", 1, t("group.secIdentity"), [
       ovField(t("group.openid"), t("group.openidHintPicker"),
         h(OpenIdPicker, {
-          chats: archiveChats.chats,
+          chats: registeredChats.chats,
           rpcCall,
           appId,
           scope: "group",
           value: String(draft.openid ?? ""),
           readOnly: Boolean(editOpenid),
-          loading: archiveChats.loading,
-          error: archiveChats.error,
+          loading: registeredChats.loading,
+          error: registeredChats.error,
           placeholder: t("group.openid"),
           onChange: (v: string) => setOverrideField("openid", v),
           ariaLabel: t("group.openid"),

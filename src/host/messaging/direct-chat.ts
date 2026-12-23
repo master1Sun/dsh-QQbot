@@ -1,6 +1,6 @@
 /** 直连模式：不建 dsh 会话，按聊天保存上下文并调用 LLM。 */
 import { createAssistantMessage, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "../infra/db-fs.js";
 import { dirname, join } from "node:path";
 import type { BotRuntime } from "../bots.js";
 import type { QqbotConfig } from "../../shared/config.js";

@@ -1,7 +1,7 @@
 /**
- * 接收方 openid 选择器（可搜索下拉）：候选来自消息归档聚合（archive.chats），
- * 每项显示「名称 + openid」，点击填入；同时保留手工输入（归档无记录时可直接粘贴）。
- * - 单聊候选显示用户昵称；群聊优先显示归档/平台能力共享缓存里的真实群名 + 人数，
+ * 接收方 openid 选择器（可搜索下拉）：候选来自会话目录（chats.list），
+ * 每项显示「名称 + openid」，点击填入；同时保留手工输入（目录无记录时可直接粘贴）。
+ * - 单聊候选显示用户昵称；群聊优先显示平台能力共享缓存里的真实群名 + 人数，
  *   接口未返回时回退用该群最近发言者昵称辅助辨认。
  * - 输入框内容即过滤词：按 openid / 名称 / 真实群名模糊匹配，清空后展示全部候选。
  */
@@ -15,7 +15,7 @@ import { errText, val } from "./ui.js";
 /** 调用方未传 rpcCall 时不拉群资料，仅展示归档原始信息。 */
 const NOOP_RPC: RpcCall = async () => ({ ok: false, error: "" });
 
-/** 归档会话聚合项（与宿主 ArchivedChat 对应）。 */
+/** 会话目录项（与宿主 RegisteredChat 对应，不依赖消息归档）。 */
 export interface ChatOption {
   scope: "group" | "c2c";
   openid: string;
@@ -27,15 +27,15 @@ export interface ChatOption {
   count: number;
 }
 
-/** 拉取当前机器人的归档会话聚合（archive.chats）；appId 传空走主机器人。 */
-export function useArchiveChats(rpcCall: RpcCall, appId: string) {
+/** 拉取当前机器人的已登记会话（chats.list）；appId 传空走主机器人。 */
+export function useRegisteredChats(rpcCall: RpcCall, appId: string) {
   const [chats, setChats] = React.useState<ChatOption[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
 
   const reload = React.useCallback(async () => {
     setLoading(true);
-    const res = await rpcCall("archive.chats", appId ? { appId } : {});
+    const res = await rpcCall("chats.list", appId ? { appId } : {});
     if (res.ok) {
       const v = val(res) ?? {};
       setChats(Array.isArray(v.chats) ? (v.chats as ChatOption[]).filter((c) => c && typeof c.openid === "string") : []);

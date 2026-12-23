@@ -5,6 +5,7 @@
  * 纯搬运：行为与文案 key 保持不变。
  */
 import { t } from "../i18n/index.js";
+import { isCommandEnabled } from "../../shared/command-features.js";
 
 /** 把已知平台错误码翻译成可操作的中文/英文提示，其余原样返回。 */
 export function friendlyError(message: string): string {
@@ -62,6 +63,14 @@ export const PANEL_CMD_LABELS: Record<string, string> = {
   "/perm": "pt.cmdPerm",
 };
 export const PANEL_COMMANDS = Object.keys(PANEL_CMD_LABELS);
+
+/** 按已启用的功能插件过滤下拉/菜单命令；关闭的功能对应命令不展示。 */
+export function availablePanelCommands(has?: (feature: string) => boolean): string[] {
+  return PANEL_COMMANDS.filter((cmd) => isCommandEnabled(cmd, has));
+}
+export function availableCommandMenuItems(has?: (feature: string) => boolean): typeof COMMAND_MENU_ITEMS {
+  return COMMAND_MENU_ITEMS.filter((item) => isCommandEnabled(item.cmd, has));
+}
 
 /**
  * 把面板元素名规范化为合法命令：旧数据/历史保存可能丢了前导 /（如 "status"），

@@ -197,10 +197,30 @@ export interface QqAttachment {
   asr_refer_text?: string;
 }
 
+/** 消息元素（message_type=103 引用消息时携带被引用内容，支持嵌套）。 */
+export interface QqMsgElement {
+  msg_idx?: string;
+  message_type?: number;
+  content?: string;
+  author?: {
+    id?: string;
+    username?: string;
+    member_nickname?: string;
+    user_openid?: string;
+  };
+  attachments?: QqAttachment[];
+  ark_data?: { prompt?: string } & Record<string, unknown>;
+  msg_elements?: QqMsgElement[];
+}
+
 /** 消息类事件体（C2C_MESSAGE_CREATE / GROUP_AT_MESSAGE_CREATE / GROUP_MESSAGE_CREATE）。 */
 export interface QqMessagePayload {
   id?: string;
   content?: string;
+  /** 0=普通文本, 3=结构化卡片, 101=并行消息, 102=聊天记录, 103=引用消息。 */
+  message_type?: number;
+  /** 引用消息的元素列表：message_type=103 时包含被引用消息原文。 */
+  msg_elements?: QqMsgElement[];
   timestamp?: string;
   group_openid?: string;
   author?: {
@@ -247,7 +267,7 @@ export interface QqMessagePayload {
   /**
    * 消息场景（引用消息的关键字段）：QQ 客户端引用/回复时在此带索引键，
    * ext 元素形如 `msg_idx=REFIDX_xxx`（本条）与 `ref_msg_idx=REFIDX_yyy`（被引用那条）。
-   * 平台不回传被引用原文，需要插件自己建索引恢复（见 ref-index.ts）。
+   * 新版平台会在 msg_elements 里直接下发被引用原文；缺失时再回退本地索引恢复（见 ref-index.ts）。
    */
   message_scene?: {
     source?: string;

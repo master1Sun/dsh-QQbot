@@ -31,6 +31,8 @@ export interface QrSnapshot {
 export interface BotInfo {
   appId: string;
   appIdMasked: string;
+  /** 用户自定义显示名称（空串表示未设置，界面回退平台昵称 / 脱敏 AppID）。 */
+  name?: string;
   source: string;
   savedAt: string;
   enabled: boolean;

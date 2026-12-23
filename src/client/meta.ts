@@ -37,22 +37,14 @@ export function switchDefs(): Array<{ key: string; label: string; desc: string; 
       desc: t("policy.respondBotsHint"),
       def: false,
     },
-    // archiveEnabled / memoryEnabled / fileIngestion 已从界面移除（默认常开，仅 bots.json 可配）——
-    // 见本文件顶部注释；配置解析与默认值仍在 shared/config.ts 与 store-file.ts 中保留。
     {
       key: "approvalButtons",
       label: t("feature.buttonApproval"),
       desc: t("feature.buttonApprovalHint"),
       def: true,
     },
-    {
-      key: "ssrfGuard",
-      label: t("feature.ssrfGuard"),
-      desc: t("feature.ssrfGuardHint"),
-      def: true,
-    },
-    // forceVerifyImage（发图前先让平台做一次违规校验）同样只保留在 bots.json：
-    // 它是"图片老被平台拒发"时的应急开关，日常没人需要，放界面上只会让人犹豫该不该开。
+    // 其余开关（响应机器人、审批按钮、SSRF、净化等）与全部调优/传输项不在小白页展示，
+    // 保持推荐默认值；需要调整请到「配置清单」JSON 模块按字段修改。
   ];
 }
 

@@ -16,15 +16,16 @@ import type { AdminDeps } from "./deps.js";
 import { createPlatformHandlers } from "./handlers/platform.js";
 import { createGroupModHandlers } from "./handlers/group-mod.js";
 import { createArchiveHandlers } from "./handlers/archive.js";
+import { createChatsHandlers } from "./handlers/chats.js";
+import { seedChatRegistry } from "../infra/chat-registry.js";
 import { createMemoryHandlers } from "./handlers/memory.js";
 import { createScheduleHandlers } from "./handlers/schedule.js";
 import { createAiUpdateHandlers } from "./handlers/ai-update.js";
 import type { QrLoginManager } from "../qq/qr-login.js";
 import type { ScheduleStore, Scheduler } from "../schedule/schedule.js";
 import type { ScriptGenerator } from "../schedule/script-gen.js";
-import { toShanghaiISO, shanghaiWallClock } from "../../shared/time.js";
+import { toShanghaiISO } from "../../shared/time.js";
 import {
-  legacyChatFromDaily,
   sumChatSummaries,
   summarizeTokenChats,
   tokenTotal,
@@ -36,6 +37,7 @@ import {
   removeBot as storeRemoveBot,
   saveGlobalConfig,
   setBotEnabled,
+  setBotName,
   setPrimaryBot,
   upsertBot,
   BOT_CONFIG_FIELDS,
@@ -53,6 +55,7 @@ import type { GuildReplyService } from "../guild-reply/service.js";
 import type { GuildKeywordService } from "../guild-keyword-mod/service.js";
 import type { AiOpsService } from "../ai-ops/service.js";
 import type { ChatMemoryStore } from "../infra/memory.js";
+import { disabledFeatureForEndpoint, FEATURE_LABELS, type QqbotCore } from "../core.js";
 
 export interface AdminServiceContext {
   /** 多机器人运行时：所有按 appId 的查询 / 操作入口。 */
@@ -97,6 +100,8 @@ export interface AdminServiceContext {
   memory?: ChatMemoryStore;
   /** AI 操作助手（群聊管理 / 频道管理对话式操作，本地优先省 token）。 */
   aiOps?: AiOpsService;
+  /** 功能块内核：用于 RPC 开关门控与服务槽动态读取。 */
+  core?: QqbotCore;
 }
 
 /** AppID 脱敏：保留前 4 与后 4 位。 */
@@ -113,6 +118,8 @@ export function createAdminService(ctx: AdminServiceContext) {
     return {
       appId: bot.appId,
       appIdMasked: maskAppId(bot.appId),
+      /** 用户自定义显示名称（空串表示未设置，界面回退平台昵称 / 脱敏 AppID）。 */
+      name: bot.stored.name ?? "",
       source: bot.stored.source,
       savedAt: bot.stored.savedAt,
       enabled: bot.enabled,
@@ -147,12 +154,12 @@ export function createAdminService(ctx: AdminServiceContext) {
     const appId = typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
     const bot = bots.get(appId) ?? bots.primary();
     const daily = (bot?.state.tokenDaily ?? {}) as Record<string, import("../../shared/types.js").TokenDaily>;
-    const now = shanghaiWallClock();
+    // summarizeTokenChats 内部自行调 shanghaiDay(now)，这里必须传真实 epoch Date，
+    // 不能传 shanghaiWallClock()（会重复 +8 小时导致「今日」跨到次日、统计为 0）。
+    const now = new Date();
 
-    // 会话维度明细：优先用新表；新表为空但旧表有数据（升级前记录）时用旧表兜底，
-    // 保证历史用量在按群/私聊拆分的视图里也能看到（归到「系统 / 历史」）。
-    const rawChats = (bot?.state.tokenChats ?? {}) as Record<string, import("../../shared/types.js").TokenChatDaily>;
-    const chats = Object.keys(rawChats).length ? rawChats : legacyChatFromDaily(daily);
+    // 会话维度明细。
+    const chats = (bot?.state.tokenChats ?? {}) as Record<string, import("../../shared/types.js").TokenChatDaily>;
     const summaries = summarizeTokenChats(chats, now);
     const periods = sumChatSummaries(summaries);
 
@@ -162,7 +169,7 @@ export function createAdminService(ctx: AdminServiceContext) {
       scopes[scope] = sumChatSummaries(summaries.filter((s) => s.scope === scope));
     }
 
-    // 近 30 天趋势仍用全局按天表（与旧版一致，历史数据完整）。
+    // 近 30 天趋势用全局按天表。
     const dayKeys = Object.keys(daily).sort();
     const recent = dayKeys.slice(-30).map((day) => {
       const e = daily[day] ?? ZERO_TOKEN_DAILY;
@@ -180,6 +187,21 @@ export function createAdminService(ctx: AdminServiceContext) {
         chats: summaries,
       },
     };
+  };
+
+  /** 私聊名称表：openid → 本人昵称（学习与归档回填，供运营总览显示名称而非 openid）。 */
+  const userNames = (payload: Record<string, unknown>) => {
+    const appId = typeof payload.appId === "string" && payload.appId ? payload.appId : primaryAppId();
+    const bot = bots.get(appId) ?? bots.primary();
+    const names: Record<string, string> = bot ? { ...bot.dmNames.snapshot() } : {};
+    for (const [openid, profile] of bot?.userProfiles ?? []) {
+      if (!names[openid] && profile.name) {
+        names[openid] = profile.name;
+        // 顺手固化到私聊名称表：即使资料缓存日后淘汰，昵称也仍保留。
+        bot?.dmNames.learn(openid, profile.name);
+      }
+    }
+    return { ok: true, data: names };
   };
 
   const configGet = async (appId?: string) => {
@@ -212,16 +234,6 @@ export function createAdminService(ctx: AdminServiceContext) {
     // adminToken 是全局项，单独落到 global.json，不进入单机器人配置。
     const { appId: _omit, adminToken, ...rest } = payload;
     void _omit;
-    // 清理旧版本全局层的群级字段残留（chatMode / directHistoryMax 现在只在 groupOverrides 生效）；
-    // 关键词规则已迁到独立的 auto-replies.json，从配置里清掉旧字段。
-    delete rest.chatMode;
-    delete rest.directHistoryMax;
-    delete rest.autoReplies;
-    if (rest.groupOverrides && typeof rest.groupOverrides === "object" && !Array.isArray(rest.groupOverrides)) {
-      for (const ov of Object.values(rest.groupOverrides as Record<string, unknown>)) {
-        if (ov && typeof ov === "object" && !Array.isArray(ov)) delete (ov as Record<string, unknown>).autoReplies;
-      }
-    }
     if (typeof adminToken === "string") {
       gconf.adminToken = adminToken.trim();
       await saveGlobalConfig(gconf);
@@ -307,6 +319,20 @@ export function createAdminService(ctx: AdminServiceContext) {
     await bots.sync();
     logger.info(`[dsh-qqbot] 机器人 ${maskAppId(appId)} 已${enabled ? "启用" : "停用"}`);
     return { ok: true, data: { appId, enabled } };
+  };
+
+  /** 设置 / 清空机器人显示名称（仅影响本机界面展示，不改 QQ 开放平台昵称）。 */
+  const botsRename = async (payload: { appId?: unknown; name?: unknown }) => {
+    const appId = typeof payload.appId === "string" ? payload.appId.trim() : "";
+    if (!appId) return { ok: false, error: "缺少 appId" };
+    if (typeof payload.name !== "string") return { ok: false, error: "name 必须为字符串" };
+    if (!bots.get(appId)) return { ok: false, error: `未找到机器人 ${appId || "(空)"}` };
+    const name = payload.name.trim();
+    if (name.length > 40) return { ok: false, error: "名称最多 40 个字符" };
+    await setBotName(appId, name);
+    await bots.sync();
+    logger.info(`[dsh-qqbot] 机器人 ${maskAppId(appId)} 显示名称已${name ? `改为「${name}」` : "恢复默认"}`);
+    return { ok: true, data: { appId, name } };
   };
 
   const botsRemove = async (payload: { appId?: unknown }) => {
@@ -781,10 +807,8 @@ export function createAdminService(ctx: AdminServiceContext) {
   };
 
   // ── 频道 AI 接管（配置读写 / 日志） ────────────────────────────────────────
-  const guildModRequire = () => {
-    if (!guildModeration) return null;
-    return guildModeration;
-  };
+  // 频道服务由 guild 功能块在运行期装配，这里通过 deps 代理实时读取以支持热启停。
+  const guildModRequire = () => deps.guildModeration ?? null;
   const guildModGet = async (payload: { appId?: unknown; guildId?: unknown }) => {
     const svc = guildModRequire();
     if (!svc) return { ok: false, error: "频道 AI 接管服务不可用" };
@@ -813,49 +837,55 @@ export function createAdminService(ctx: AdminServiceContext) {
 
   // ── 频道违规词自动处置（配置读写 / 日志） ──────────────────────────────────
   const guildKeywordGet = async (payload: { appId?: unknown; guildId?: unknown }) => {
-    if (!guildKeyword) return { ok: false, error: "违规词自动处置服务不可用" };
+    const svc = deps.guildKeyword;
+    if (!svc) return { ok: false, error: "违规词自动处置服务不可用" };
     const appId = typeof payload.appId === "string" ? payload.appId.trim() : "";
     const guildId = typeof payload.guildId === "string" ? payload.guildId.trim() : "";
     if (!appId || !guildId) return { ok: false, error: "appId 与 guildId 必填" };
-    return { ok: true, data: { config: await guildKeyword.store.getConfig(appId, guildId) } };
+    return { ok: true, data: { config: await svc.store.getConfig(appId, guildId) } };
   };
   const guildKeywordSave = async (payload: { appId?: unknown; guildId?: unknown; config?: unknown }) => {
-    if (!guildKeyword) return { ok: false, error: "违规词自动处置服务不可用" };
+    const svc = deps.guildKeyword;
+    if (!svc) return { ok: false, error: "违规词自动处置服务不可用" };
     const appId = typeof payload.appId === "string" ? payload.appId.trim() : "";
     const guildId = typeof payload.guildId === "string" ? payload.guildId.trim() : "";
     if (!appId || !guildId) return { ok: false, error: "appId 与 guildId 必填" };
-    const config = await guildKeyword.store.setConfig(appId, guildId, payload.config);
+    const config = await svc.store.setConfig(appId, guildId, payload.config);
     return { ok: true, data: { config } };
   };
   const guildKeywordLogs = async (payload: { appId?: unknown; guildId?: unknown; limit?: unknown }) => {
-    if (!guildKeyword) return { ok: false, error: "违规词自动处置服务不可用" };
+    const svc = deps.guildKeyword;
+    if (!svc) return { ok: false, error: "违规词自动处置服务不可用" };
     const appId = typeof payload.appId === "string" && payload.appId.trim() ? payload.appId.trim() : undefined;
     const guildId = typeof payload.guildId === "string" && payload.guildId.trim() ? payload.guildId.trim() : undefined;
-    const logs = await guildKeyword.store.listLogs({ appId, guildId, limit: typeof payload.limit === "number" ? payload.limit : 30 });
+    const logs = await svc.store.listLogs({ appId, guildId, limit: typeof payload.limit === "number" ? payload.limit : 30 });
     return { ok: true, data: { logs } };
   };
 
   // ── 频道 AI 自动回帖（配置读写 / 日志） ────────────────────────────────────
   const guildReplyGet = async (payload: { appId?: unknown; guildId?: unknown }) => {
-    if (!guildReply) return { ok: false, error: "频道自动回帖服务不可用" };
+    const svc = deps.guildReply;
+    if (!svc) return { ok: false, error: "频道自动回帖服务不可用" };
     const appId = typeof payload.appId === "string" ? payload.appId.trim() : "";
     const guildId = typeof payload.guildId === "string" ? payload.guildId.trim() : "";
     if (!appId || !guildId) return { ok: false, error: "appId 与 guildId 必填" };
-    return { ok: true, data: { config: await guildReply.store.getConfig(appId, guildId) } };
+    return { ok: true, data: { config: await svc.store.getConfig(appId, guildId) } };
   };
   const guildReplySave = async (payload: { appId?: unknown; guildId?: unknown; config?: unknown }) => {
-    if (!guildReply) return { ok: false, error: "频道自动回帖服务不可用" };
+    const svc = deps.guildReply;
+    if (!svc) return { ok: false, error: "频道自动回帖服务不可用" };
     const appId = typeof payload.appId === "string" ? payload.appId.trim() : "";
     const guildId = typeof payload.guildId === "string" ? payload.guildId.trim() : "";
     if (!appId || !guildId) return { ok: false, error: "appId 与 guildId 必填" };
-    const config = await guildReply.store.setConfig(appId, guildId, payload.config);
+    const config = await svc.store.setConfig(appId, guildId, payload.config);
     return { ok: true, data: { config } };
   };
   const guildReplyLogs = async (payload: { appId?: unknown; guildId?: unknown; limit?: unknown }) => {
-    if (!guildReply) return { ok: false, error: "频道自动回帖服务不可用" };
+    const svc = deps.guildReply;
+    if (!svc) return { ok: false, error: "频道自动回帖服务不可用" };
     const appId = typeof payload.appId === "string" && payload.appId.trim() ? payload.appId.trim() : undefined;
     const guildId = typeof payload.guildId === "string" && payload.guildId.trim() ? payload.guildId.trim() : undefined;
-    const logs = await guildReply.store.listLogs({ appId, guildId, limit: typeof payload.limit === "number" ? payload.limit : 30 });
+    const logs = await svc.store.listLogs({ appId, guildId, limit: typeof payload.limit === "number" ? payload.limit : 30 });
     return { ok: true, data: { logs } };
   };
 
@@ -886,11 +916,24 @@ export function createAdminService(ctx: AdminServiceContext) {
 
   /** 设置界面 RPC 分发：endpoint → 处理函数。 */
   /** 各域 handler 的公共依赖（见 admin/deps.ts）：加依赖要显式列在这里。 */
-  const deps: AdminDeps = {
+  const baseDeps: AdminDeps = {
     ctx, bots, gconf, schedules, scheduler: ctx.scheduler, scriptGen, qr, logger, runtimeReady,
     maskAppId, primaryAppId, botSummary, botConfigFields: BOT_CONFIG_FIELDS, archiveAppId, platformBot,
     memory: ctx.memory, aiOps, moderation, joinApproval, guildModeration, guildReply, guildKeyword,
   };
+  // 可选服务由各功能块在 core 启动后动态注入：handler 通过 Proxy 实时读取，
+  // 无需在 core apply 时就知道哪个块已启用。
+  // 宿主启动时回填会话目录（幂等），不依赖消息归档插件或客户端何时打开页面。
+  seedChatRegistry();
+
+  const deps: AdminDeps = ctx.core
+    ? new Proxy(baseDeps, {
+        get(target, prop) {
+          const live = (ctx.core!.services as unknown as Record<string | symbol, unknown>)[prop];
+          return live === undefined ? Reflect.get(target, prop) : live;
+        },
+      })
+    : baseDeps;
 
   /**
    * 端点表：endpoint → 处理函数。
@@ -902,11 +945,13 @@ export function createAdminService(ctx: AdminServiceContext) {
     ...createPlatformHandlers(deps),
     ...createGroupModHandlers(deps),
     ...createArchiveHandlers(deps),
+    ...createChatsHandlers(deps),
     ...createMemoryHandlers(deps),
     ...createScheduleHandlers(deps),
     ...createAiUpdateHandlers(deps),
     "status": () => status(),
     "stats.tokens": (p) => tokenStats(p),
+    "users.names": (p) => userNames(p),
     "qr.start": () => qrStart(),
     "qr.state": () => qrState(),
     "qr.cancel": () => qrCancel(),
@@ -916,6 +961,7 @@ export function createAdminService(ctx: AdminServiceContext) {
     "credentials.save": (p) => credentialsSave(p),
     "bots.setPrimary": (p) => botsSetPrimary(p),
     "bots.enable": (p) => botsEnable(p),
+    "bots.rename": (p) => botsRename(p),
     "bots.remove": (p) => botsRemove(p),
     "workspace.browse": (p) => workspaceBrowse(p),
     "send": (p) => sendProactive(p),
@@ -990,6 +1036,16 @@ export function createAdminService(ctx: AdminServiceContext) {
 
   /** 设置界面 RPC 分发：查表执行，未登记的端点返回 unknown endpoint。 */
   const handle = async (endpoint: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
+    if (endpoint === "features") {
+      return normalizeReply({ ok: true, data: { features: [...(ctx.core?.features ?? ["core"])] } });
+    }
+    const disabled = ctx.core ? disabledFeatureForEndpoint(ctx.core, endpoint) : null;
+    if (disabled) {
+      return normalizeReply({
+        ok: false,
+        error: `功能未启用：${FEATURE_LABELS[disabled]}，请在插件管理中开启对应模块`,
+      });
+    }
     const entry = handlers[endpoint];
     if (!entry) return normalizeReply({ ok: false, error: `unknown endpoint: ${endpoint}` });
     let result: unknown;

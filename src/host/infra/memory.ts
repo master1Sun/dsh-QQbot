@@ -10,14 +10,14 @@
  *   - 群里在准备 10 月团建
  *
  * 只存重要的对话内容本身：写入时统一净化——剥离 emoji、装饰符号、markdown 标记、
- * 行首列表符与【标签】框，仅保留纯文本（旧 .json / 带日期 .md 在读取时自动清洗）。
+ * 行首列表符与【标签】框，仅保留纯文本。
  *
  * 记忆条目由 AI 工具（qqbot_memory_add）或 /记忆 命令写入，每次会话开始时
  * 以压缩块形式注入 prompt，让机器人「记住」该群/单聊的长期事实。
  *
  * 每条记忆上限 200 字，每个聊天最多 50 条（超出淘汰最旧）。
  */
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "./db-fs.js";
 import { join } from "node:path";
 import { pluginDataDir, writeStoreJson } from "./store-file.js";
 
@@ -132,7 +132,7 @@ export class ChatMemoryStore {
 
   /**
    * 解析 Markdown 记忆文件；文件不存在返回 null。
-   * 行格式「- 内容」；兼容清洗历史行首日期「- YYYY-MM-DD 内容」（日期一并丢弃）。
+   * 行格式「- 内容」。
    */
   async #loadMarkdown(chatKey: string): Promise<MemoryEntry[] | null> {
     let raw: string;
@@ -143,9 +143,9 @@ export class ChatMemoryStore {
     }
     const entries: MemoryEntry[] = [];
     for (const line of raw.split(/\r?\n/)) {
-      const m = /^[-*]\s+(?:(\d{4}-\d{2}-\d{2})\s+)?(.*)$/.exec(line.trim());
+      const m = /^[-*]\s+(.*)$/.exec(line.trim());
       if (!m) continue;
-      const text = sanitizeMemoryText(m[2] ?? "");
+      const text = sanitizeMemoryText(m[1] ?? "");
       if (!text) continue;
       entries.push({ text });
     }
@@ -180,8 +180,7 @@ export class ChatMemoryStore {
 
   /**
    * 列出所有有长期记忆的聊天（供工作台「记忆管理」页展示）。
-   * 每个 .md 文件首行写入 `<!-- chatKey: xxx -->` 注释保存原始 key（safeName 不可逆），
-   * 旧文件无注释时按文件名兜底推断（把首个下划线还原为冒号：group_xxx → group:xxx）。
+   * 每个 .md 文件首行写入 `<!-- chatKey: xxx -->` 注释保存原始 key（safeName 不可逆）。
    * 返回 [{ chatKey, count }]，按 count 降序。
    */
   async listChats(): Promise<Array<{ chatKey: string; count: number }>> {
@@ -197,13 +196,8 @@ export class ChatMemoryStore {
       try {
         const raw = await readFile(join(dir, file), "utf8");
         const keyMatch = /^<!--\s*chatKey:\s*(.*?)\s*-->/m.exec(raw);
-        let chatKey = keyMatch?.[1];
-        if (!chatKey) {
-          // 旧文件兜底：文件名是 safeName 结果，首个下划线还原为冒号。
-          const stem = file.slice(0, -3);
-          const us = stem.indexOf("_");
-          chatKey = us > 0 ? `${stem.slice(0, us)}:${stem.slice(us + 1)}` : stem;
-        }
+        const chatKey = keyMatch?.[1];
+        if (!chatKey) continue;
         const count = this.#countEntries(raw);
         if (count > 0) out.push({ chatKey, count });
       } catch {

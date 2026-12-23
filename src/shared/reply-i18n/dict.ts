@@ -33,6 +33,7 @@ export const cn: Readonly<Record<string, string>> = Object.freeze({
 
   // ── cmd ──
   "cmd.unknown": "未知命令 {0}，输入 /help 查看可用命令。",
+  "cmd.featureDisabled": "该命令所属的功能插件未启用，请在插件管理中开启后再使用。",
 
   // ── schedule ──
   "schedule.tabDaily": "每天",
@@ -170,6 +171,7 @@ export const en: Readonly<Record<string, string>> = Object.freeze({
 
   // ── cmd ──
   "cmd.unknown": "Unknown command {0}. Type /help to list commands.",
+  "cmd.featureDisabled": "The plugin for this command is disabled. Enable it in the plugin manager first.",
 
   // ── schedule ──
   "schedule.tabDaily": "daily",

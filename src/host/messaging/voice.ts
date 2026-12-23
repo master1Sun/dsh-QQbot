@@ -14,11 +14,8 @@
  *  下载仅允许 https（QQ 媒体地址均为 https），限制大小与超时，防挂死。
  */
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { createWriteStream } from "node:fs";
+import { mkdir, readFile, writeFile } from "../infra/db-fs.js";
 import { join, extname } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { pluginDataDir } from "../infra/store-file.js";
 import { convertSilkToWav } from "@tencent-connect/qqbot-nodejs/protocol";
 
@@ -101,7 +98,7 @@ async function downloadAudio(url: string, filename: string | undefined, logger: 
     // 流式写盘 + 截断保护：超过上限中止（content-length 缺失时兜底）。
     let total = 0;
     const chunks: Buffer[] = [];
-    const reader = Readable.fromWeb(res.body as never);
+    const reader = res.body as unknown as AsyncIterable<Uint8Array>;
     for await (const chunk of reader) {
       const buf = chunk as Buffer;
       total += buf.length;
@@ -155,7 +152,6 @@ export async function transcribeVoiceAttachment(
   const localPath = await prepareLocalAudio(att, logger);
   if (!localPath) return null;
   try {
-    const { readFile } = await import("node:fs/promises");
     const buffer = await readFile(localPath);
     const fileName = localPath.split(/[\\/]/).pop() ?? "audio.wav";
     const form = new FormData();
@@ -207,7 +203,9 @@ export async function synthesizeSpeech(
     await mkdir(dir, { recursive: true });
     const hash = createHash("sha1").update(`${config.model}:${config.voice}:${input}`).digest("hex").slice(0, 16);
     const path = join(dir, `tts-${hash}.wav`);
-    await pipeline(Readable.fromWeb(res.body as never), createWriteStream(path));
+    const chunks: Buffer[] = [];
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+    await writeFile(path, Buffer.concat(chunks));
     return path;
   } catch (error) {
     logger.warn(`[dsh-qqbot] TTS 合成失败: ${error instanceof Error ? error.message : String(error)}`);

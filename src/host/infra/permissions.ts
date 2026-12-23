@@ -6,7 +6,7 @@
  * 自助入口 = 聊天命令 /perm：view 任何人可读；set/clear 受 permissionAdmins 约束——
  * 名单为空（默认 []）即不设限、任何人可改；配了名单才仅名单内可改（"*"=全部）。
  */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "./db-fs.js";
 import { dirname, join } from "node:path";
 import { pluginDataDir } from "./store-file.js";
 

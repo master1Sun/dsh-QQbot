@@ -22,7 +22,7 @@
 import * as React from "react";
 import { fmt, h, t } from "../i18n/index.js";
 import type { BotsData, BotInfo, QrSnapshot, RpcCall, Tone } from "../types.js";
-import { QqLogoGlyph } from "../glyphs.js";
+import { PrimaryCrown, QqBotGlyph, QqLogoGlyph } from "../glyphs.js";
 import {
   ConfirmHost,
   Field,
@@ -76,6 +76,11 @@ export function ScanConnectSection(props: { rpcCall: RpcCall; close?: () => void
   const [tab, setTab] = React.useState<AddTab>("qr");
   const [manual, setManual] = React.useState({ appId: "", appSecret: "" });
   const [saving, setSaving] = React.useState(false);
+  /** 平台资料（头像 + 昵称），按 appId 从 platform.selfInfo 拉取一次。 */
+  const [selfInfos, setSelfInfos] = React.useState<Record<string, { name?: string; avatar?: string }>>({});
+  const selfRequested = React.useRef(new Set<string>());
+  /** 头像链接失效时回退默认机器人图标。 */
+  const [brokenAvatars, setBrokenAvatars] = React.useState<Record<string, boolean>>({});
 
   const refresh = React.useCallback(async () => {
     try {
@@ -97,6 +102,29 @@ export function ScanConnectSection(props: { rpcCall: RpcCall; close?: () => void
     const timer = setInterval(() => void refresh(), STATUS_POLL_MS);
     return () => clearInterval(timer);
   }, [refresh]);
+
+  // 平台头像与昵称：每个 appId 只拉一次；失败时清掉标记，下一次状态刷新会重试。
+  React.useEffect(() => {
+    let alive = true;
+    for (const bot of data?.bots ?? []) {
+      if (selfRequested.current.has(bot.appId)) continue;
+      selfRequested.current.add(bot.appId);
+      void (async () => {
+        try {
+          const res = await rpcCall("platform.selfInfo", { appId: bot.appId });
+          if (!res.ok) {
+            if (alive) selfRequested.current.delete(bot.appId);
+            return;
+          }
+          const info = val(res) as { name?: string; avatar?: string } | null;
+          if (alive && info) setSelfInfos((prev) => ({ ...prev, [bot.appId]: info }));
+        } catch {
+          if (alive) selfRequested.current.delete(bot.appId);
+        }
+      })();
+    }
+    return () => { alive = false; };
+  }, [data, rpcCall]);
 
   const qrPending = qr?.status === "pending";
 
@@ -207,12 +235,40 @@ export function ScanConnectSection(props: { rpcCall: RpcCall; close?: () => void
     const text = bot.enabled
       ? t(WS_LABEL_KEYS[wsState] ?? wsState)
       : t("status.disabled");
-    return h("article", { className: "qbot-secBot", key: bot.appId },
-      h("div", { className: "qbot-secBotHead" },
-        StateLabel({ tone, text }),
-        bot.primary ? h("span", { className: "qbot-secBotRole" }, t("status.primaryBot")) : null),
+    const info = selfInfos[bot.appId];
+    const nickname = info?.name?.trim() ?? "";
+    const displayName = bot.name?.trim() || nickname || bot.appIdMasked;
+    const avatar = info?.avatar ?? "";
+    const sourceText = bot.source === "qr" ? t("sec.sourceQr") : t("sec.sourceManual");
+    return h("article", { className: `qbot-secBot${bot.enabled ? "" : " is-disabled"}`, key: bot.appId },
+      h("div", { className: "qbot-secBotProfile" },
+        h("span", { className: "qbot-secAvatar" },
+          avatar && !brokenAvatars[bot.appId]
+            ? h("img", {
+                className: "qbot-secAvatarImg",
+                src: avatar,
+                alt: "",
+                loading: "lazy",
+                referrerPolicy: "no-referrer",
+                onError: () => setBrokenAvatars((prev) => ({ ...prev, [bot.appId]: true })),
+              })
+            : h(QqBotGlyph, { className: "qbot-secAvatarGlyph" }),
+          bot.primary
+            ? h(PrimaryCrown, { className: "qbot-primaryMark", title: t("status.primaryBot") })
+            : null),
+        h("div", { className: "qbot-secBotIdentity" },
+          h("div", { className: "qbot-secBotNameRow" },
+            h("strong", { className: "qbot-secBotName" }, displayName),
+            bot.primary ? h("span", { className: "qbot-secBotRole" }, t("status.primaryBot")) : null),
+          h("div", { className: "qbot-secBotSub" },
+            StateLabel({ tone, text, busy: bot.enabled && (wsState === "connecting" || wsState === "reconnecting") }),
+            nickname && displayName !== nickname
+              ? h("span", { className: "qbot-secBotNick" }, nickname)
+              : null))),
       h("div", { className: "qbot-secFacts" },
         fact(t("ov.appId"), bot.appIdMasked),
+        fact(t("sec.source"), sourceText),
+        nickname ? fact(t("sec.nickname"), nickname) : null,
         fact(t("console.ovLastConnect"),
           bot.ws?.lastConnectedAt ? formatTime(bot.ws.lastConnectedAt) : t("console.ovNever")),
         bot.ws?.lastError ? fact(t("sec.lastError"), String(bot.ws.lastError), "error") : null),

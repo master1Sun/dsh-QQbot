@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "QQ Bot · Config Manifest",
+    "description": "View and edit all configurable fields of the current bot as JSON, including the Config Manifest page (disabled by default)."
+  }
+}

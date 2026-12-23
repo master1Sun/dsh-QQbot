@@ -3,11 +3,12 @@
 // desktop 由 Electron 应用管理，profile 目录不存在时自动跳过，仅同步已存在的端。
 // 附带同步 silk-wasm（@tencent-connect/qqbot-nodejs 的可选运行时依赖，
 // 语音消息 SILK→WAV 转码必需；SDK 运行时动态 import，需落在 profile 的 node_modules）。
-import { cp, mkdir, access } from "node:fs/promises";
+import { cp, mkdir, access, readdir, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const dshHome = process.env.DSH_HOME || join(process.env.HOME || process.env.USERPROFILE, ".dsh");
 const silkSource = join(root, "node_modules", "silk-wasm");
 let hasSilk = true;
@@ -23,12 +24,28 @@ for (const profile of ["web", "desktop"]) {
   const dest = join(profileNodeModules, "@sunjuntao", "dsh-qqbot");
 
   await mkdir(dest, { recursive: true });
-  for (const item of ["lib", "cordis.patch.yml", "package.json"]) {
+  // 清理旧同步残留的 types/ 声明目录：安装包只保留运行必需文件。
+  await rm(join(dest, "types"), { recursive: true, force: true });
+  for (const item of ["lib", "locale", "cordis.patch.yml", "package.json"]) {
     await cp(join(root, item), join(dest, item), { recursive: true, force: true });
   }
+  // 功能插件包：每个功能是独立包，作为 @sunjuntao/dsh-qqbot-<feature> 落在 profile 的 node_modules，
+  // 同时保留 dsh-qqbot/plugins/ 下的副本（小鲸鱼挂件按子路径加载）。
+  let syncedFeatures = 0;
+  try {
+    const built = await readdir(join(root, "plugins"), { withFileTypes: true });
+    await cp(join(root, "plugins"), join(dest, "plugins"), { recursive: true, force: true });
+    for (const entry of built) {
+      if (!entry.isDirectory() || entry.name === "whale") continue;
+      const src = join(root, "plugins", entry.name);
+      const meta = JSON.parse(await readFile(join(src, "package.json"), "utf8"));
+      await cp(src, join(profileNodeModules, ...meta.name.split("/")), { recursive: true, force: true });
+      syncedFeatures++;
+    }
+  } catch { /* 未 build 时跳过 */ }
   // silk-wasm：本机装了才同步（可选依赖，缺失时语音走 voice_wav_url / 平台转写兜底）。
   if (hasSilk) {
     await cp(silkSource, join(profileNodeModules, "silk-wasm"), { recursive: true, force: true });
   }
-  console.log(`sync-to-profile: -> ${dest}${hasSilk ? "（含 silk-wasm）" : "（无 silk-wasm）"}`);
+  console.log(`sync-to-profile: -> ${dest} + ${syncedFeatures} 个独立功能包${hasSilk ? "（含 silk-wasm）" : "（无 silk-wasm）"}`);
 }

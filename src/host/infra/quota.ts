@@ -65,18 +65,11 @@ export class QuotaTracker {
     return this.#file!;
   }
 
-  /**
-   * 兼容两种历史格式：
-   *  - 旧：{ date, used: number }（全局单池）→ 迁入主机器人池；
-   *  - 新：{ date, used: { [appId]: number } }。
-   */
+  /** 归一化配额文件：{ date, used: { [appId]: number } }。 */
   #normalize(stored: unknown, today: string): QuotaFile {
     if (!stored || typeof stored !== "object") return { date: today, used: {} };
     const raw = stored as { date?: unknown; used?: unknown };
     if (raw.date !== today) return { date: today, used: {} };
-    if (typeof raw.used === "number") {
-      return { date: today, used: { [PRIMARY_POOL]: raw.used } };
-    }
     if (raw.used && typeof raw.used === "object" && !Array.isArray(raw.used)) {
       const used: Record<string, number> = {};
       for (const [k, v] of Object.entries(raw.used as Record<string, unknown>)) {

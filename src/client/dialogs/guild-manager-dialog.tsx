@@ -12,6 +12,7 @@ import * as React from "react";
 import { fmt, h, t, useLocale } from "../i18n/index.js";
 import type { RpcCall } from "../types.js";
 import { confirmDlg, errText, formatTime, val } from "../ui.js";
+import { showToast } from "../toast.js";
 import { AiChatPanel } from "./ai-chat-panel.js";
 
 export type GuildTab = "guilds" | "info" | "channels" | "members" | "roles" | "message" | "speak" | "content" | "ai" | "apiPerm" | "events" | "assistant";
@@ -345,17 +346,9 @@ export function GuildManager(props: {
   const [replyGuildMessages, setReplyGuildMessages] = React.useState(false);
   const [replyForumEvents, setReplyForumEvents] = React.useState(false);
 
-  /** 所有提示统一走弹窗头部吸顶 toast（5 秒自动消失），不再内联占表单空间。
-   *  二级弹窗会盖住主弹窗头部，因此内部也保留一份，确保表单校验错误可见。 */
-  const [subNotice, setSubNotice] = React.useState<{ text: string; tone: "error" | "success" } | null>(null);
-  React.useEffect(() => {
-    if (!subNotice) return;
-    const id = window.setTimeout(() => setSubNotice(null), 5000);
-    return () => window.clearTimeout(id);
-  }, [subNotice]);
+  /** 所有提示统一走右上角浮层 toast，二级弹窗也不会遮挡。 */
   const notify = React.useCallback((text: string, tone: "error" | "success") => {
     onNotify(text, tone);
-    setSubNotice({ text, tone });
   }, [onNotify]);
   const notifyError = React.useCallback((text: string) => notify(text, "error"), [notify]);
   const notifySuccess = React.useCallback((text: string) => notify(text, "success"), [notify]);
@@ -1712,26 +1705,20 @@ export function GuildManager(props: {
         h("div", { className: "qbot-modalHead" },
           h("strong", null, title),
           h("button", { className: "qbot-modalClose", type: "button", "aria-label": t("common.close"), onClick: onClose }, "×")),
-        subNotice
-          ? h("div", {
-              className: `qbot-detailToast qbot-gvSubToast is-${subNotice.tone}`,
-              role: subNotice.tone === "error" ? "alert" : "status",
-              onClick: () => setSubNotice(null),
-            }, subNotice.text)
-          : null,
         body));
 
   return h(React.Fragment, null,
     h("div", { className: `qbot-gvLayout${embedded ? " is-embedded" : ""}` },
       embedded ? null : h("nav", { className: "qbot-gvNav", role: "tablist", "aria-label": t("gv.title") },
-        TEXT_KEYS.map((tab) => h("button", {
-          key: tab.key, type: "button", role: "tab",
-          "aria-selected": active === tab.key,
-          className: `qbot-gvNavItem${active === tab.key ? " is-active" : ""}`,
-          onClick: () => setActive(tab.key),
-        },
-          h("span", { className: "qbot-gvNavIcon", "aria-hidden": "true" }, tab.icon),
-          h("span", null, t(`gv.tab.${tab.key}`))))),
+        TEXT_KEYS
+          .map((tab) => h("button", {
+            key: tab.key, type: "button", role: "tab",
+            "aria-selected": active === tab.key,
+            className: `qbot-gvNavItem${active === tab.key ? " is-active" : ""}`,
+            onClick: () => setActive(tab.key),
+          },
+            h("span", { className: "qbot-gvNavIcon", "aria-hidden": "true" }, tab.icon),
+            h("span", null, t(`gv.tab.${tab.key}`))))),
       h("div", { className: "qbot-gvContent" },
         guild && active !== "guilds" && active !== "events"
           ? h("div", { className: "qbot-gvScope" },
@@ -1755,14 +1742,6 @@ export function GuildManagerDialog(props: {
 }) {
   const { rpcCall, appId, onClose, initialTab } = props;
   useLocale();
-  const [notice, setNotice] = React.useState<{ text: string; tone: "error" | "success" } | null>(null);
-
-  React.useEffect(() => {
-    if (!notice) return;
-    const id = window.setTimeout(() => setNotice(null), 5000);
-    return () => window.clearTimeout(id);
-  }, [notice]);
-
   return h("div", {
     className: "qbot-modalOverlay",
   },
@@ -1778,20 +1757,13 @@ export function GuildManagerDialog(props: {
           className: "qbot-modalClose", type: "button",
           "aria-label": t("common.close"), onClick: onClose,
         }, "×")),
-      notice
-        ? h("div", {
-            className: `qbot-detailToast qbot-ptDialogToast is-${notice.tone}`,
-            role: notice.tone === "error" ? "alert" : "status",
-            onClick: () => setNotice(null),
-          }, notice.text)
-        : null,
       h("div", { className: "qbot-gvBody" },
         h(GuildManager, {
           key: `${appId || "default"}-${initialTab ?? "guilds"}`,
           rpcCall,
           appId,
           initialTab,
-          onNotify: (text: string, tone: "error" | "success") => setNotice({ text, tone }),
+          onNotify: (text: string, tone: "error" | "success") => showToast(text, { tone }),
         })),
       h("div", { className: "qbot-modalFoot qbot-ptDialogFoot" },
         h("span", { className: "qbot-hint" }, t("gv.summary")),

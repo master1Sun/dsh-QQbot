@@ -10,7 +10,7 @@
  * 缓存性质：写回做防抖，进程被强杀时最多丢一个防抖窗口内的更新（下次收消息会重新学习）。
  * 条目有上限，超出后淘汰最早学习的（Map 保持插入顺序）。
  */
-import { readFile } from "node:fs/promises";
+import { readFile } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { pluginDataDir, writeStoreJson } from "../infra/store-file.js";
 

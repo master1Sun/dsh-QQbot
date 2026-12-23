@@ -1,21 +1,36 @@
 {
   "name": "@sunjuntao/dsh-qqbot",
-  "version": "3.3.1",
+  "version": "3.4.0",
   "description": "Connect the official QQ bot to a local DeepSeek Harness.",
   "type": "module",
   "main": "./lib/index.js",
-  "types": "./types/host/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./types/host/index.d.ts",
-      "default": "./lib/index.js"
-    },
+    ".": "./lib/index.js",
     "./client": "./lib/client.js",
-    "./package.json": "./package.json"
+    "./slot": "./lib/slot.js",
+    "./package.json": "./package.json",
+    "./locale/*": "./locale/*",
+    "./plugins/group": "./plugins/group/lib/index.js",
+    "./plugins/group/locale/*": "./plugins/group/locale/*",
+    "./plugins/guild": "./plugins/guild/lib/index.js",
+    "./plugins/guild/locale/*": "./plugins/guild/locale/*",
+    "./plugins/stats": "./plugins/stats/lib/index.js",
+    "./plugins/stats/locale/*": "./plugins/stats/locale/*",
+    "./plugins/schedule": "./plugins/schedule/lib/index.js",
+    "./plugins/schedule/locale/*": "./plugins/schedule/locale/*",
+    "./plugins/memory": "./plugins/memory/lib/index.js",
+    "./plugins/memory/locale/*": "./plugins/memory/locale/*",
+    "./plugins/archive": "./plugins/archive/lib/index.js",
+    "./plugins/archive/locale/*": "./plugins/archive/locale/*",
+    "./plugins/manifest": "./plugins/manifest/lib/index.js",
+    "./plugins/manifest/locale/*": "./plugins/manifest/locale/*",
+    "./plugins/whale": "./plugins/whale/lib/index.js",
+    "./plugins/whale/locale/*": "./plugins/whale/locale/*"
   },
   "files": [
     "lib",
-    "types",
+    "plugins",
+    "locale",
     "cordis.patch.yml"
   ],
   "keywords": [

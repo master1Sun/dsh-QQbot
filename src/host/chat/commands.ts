@@ -19,6 +19,7 @@ import { effectiveReplyLimit } from "../../shared/passive-reply.js";
 import { botRoleInGroup } from "../qq/group-role.js";
 import type { QqbotConfig } from "../../shared/config.js";
 import { helpText, tr, type ReplyLocale } from "../../shared/reply-i18n.js";
+import { commandFeature } from "../../shared/command-features.js";
 import { trScheduleError } from "../../shared/schedule-error-i18n.js";
 import { type ScheduleEntry, type ScheduleStore } from "../schedule/schedule.js";
 import type { ChatMemoryStore, MemoryEntry } from "../infra/memory.js";
@@ -43,6 +44,8 @@ export interface CommandContext {
   memory?: ChatMemoryStore;
   /** 主动消息每日配额（/广播 消耗）。 */
   quota?: QuotaTracker;
+  /** 当前启用的功能插件（关闭的功能对应命令不显示、也不执行）。 */
+  hasFeature?: (feature: string) => boolean;
   logger: Pick<Console, "info" | "warn" | "error">;
   /** 来源机器人 AppID：定时消息按机器人归属，由它自己发送。 */
   appId: string;
@@ -183,10 +186,17 @@ export async function runCommand(
     }
   };
 
+  // 功能插件关闭时，对应命令既不出现在 /help 里也不能执行。
+  const requiredFeature = commandFeature(cmd);
+  if (requiredFeature && ctx.hasFeature && !ctx.hasFeature(requiredFeature)) {
+    await reply(T("cmd.featureDisabled"));
+    return { handled: true };
+  }
+
   switch (cmd) {
     case "/help":
     case "/菜单":
-      await reply(helpText(locale));
+      await reply(helpText(locale, ctx.hasFeature));
       return { handled: true };
 
     case "/status": {

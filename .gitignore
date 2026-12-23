@@ -12,4 +12,6 @@ scripts/tmp/
 releases/
 # 生成物：类型声明由 build:types 产出，不入仓
 types/
+# 生成物：7 个独立本地功能插件包 + 小鲸鱼余额挂件由 build 产出，不入仓
+plugins/
 /.workbuddy-ai

@@ -9,7 +9,7 @@
  * 只负责渲染；状态与 RPC 由 index.tsx 持有（机器人是全局状态，不该由本组件再拉一遍）。
  */
 import { h, t } from "../i18n/index.js";
-import { QqBotGlyph } from "../glyphs.js";
+import { PrimaryCrown, QqBotGlyph } from "../glyphs.js";
 import type { BotInfo } from "../types.js";
 
 export type BotTone = "success" | "warning" | "error" | "neutral";
@@ -17,7 +17,7 @@ export type BotTone = "success" | "warning" | "error" | "neutral";
 export interface BotsPaneProps {
   bots: BotInfo[];
   currentAppId: string;
-  stateOf: (bot: BotInfo) => { tone: BotTone; text: string };
+  stateOf: (bot: BotInfo) => { tone: BotTone; text: string; busy?: boolean };
   reconnecting: boolean;
   onSelect: (appId: string) => void;
   onAdd: () => void;
@@ -85,24 +85,22 @@ export function BotsPane(props: BotsPaneProps) {
             }
           },
         },
-          // 主机器人：右上角一枚金色小标记（与左栏同一套语言）
-          bot.primary
-            ? h("span", {
-                className: "qbot-primaryMark",
-                title: t("status.primaryBot"),
-                "aria-label": t("status.primaryBot"),
-                role: "img",
-              })
-            : null,
           h("span", { className: "qbot-botAvatar", "aria-hidden": "true" },
-            h(QqBotGlyph, { className: "qbot-botGlyph", uid: `bot-${bot.appId}` })),
+            h(QqBotGlyph, { className: "qbot-botGlyph", uid: `bot-${bot.appId}` }),
+            // 主机器人：头像左上角一枚金色皇冠（与左栏同一套语言）
+            bot.primary
+              ? h(PrimaryCrown, {
+                  className: "qbot-primaryMark",
+                  title: t("status.primaryBot"),
+                })
+              : null),
           h("div", { className: "qbot-botMain" },
             h("div", { className: "qbot-botNameRow" },
               h("span", { className: "qbot-botName" }, bot.appIdMasked)),
             h("span", { className: "qbot-botMeta" },
               bot.enabled ? t("conn.enable") : t("status.disabled"))),
           h("span", { className: "qbot-botState" },
-            h("i", { className: "qbot-stateDot", "data-tone": st.tone, "aria-hidden": "true" }),
+            h("i", { className: `qbot-stateDot${st.busy ? " is-busy" : ""}`, "data-tone": st.tone, "aria-hidden": "true" }),
             st.text),
           botMenu(props, bot));
       }),

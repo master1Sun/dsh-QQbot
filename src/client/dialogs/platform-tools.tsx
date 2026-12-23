@@ -21,12 +21,14 @@ import { editRow, errText, formatTime, val } from "../ui.js";
 import { AiChatPanel } from "./ai-chat-panel.js";
 import { AutoReplyManager } from "../views/auto-reply-manager.js";
 import {
-  friendlyError, modErrorText, fmtExpire, ADMIN_ROLES, COMMAND_MENU_ITEMS, PANEL_CMD_LABELS, PANEL_COMMANDS,
+  friendlyError, modErrorText, fmtExpire, ADMIN_ROLES, PANEL_CMD_LABELS,
+  availableCommandMenuItems, availablePanelCommands,
   normalizePanelCmd, type Perm, type GroupOption, type MemberRow, type BlackRow,
   type JoinRequestRow, type JoinApprovalConfig, type JoinAutoLog,
   type PlatformFocus, type ModTab,
 } from "./platform-tools-shared.js";
 import { infoCell, GroupPicker } from "./platform-tools-picker.js";
+import { isFeatureUiLoaded, useFeatureUiVersion } from "@sunjuntao/dsh-qqbot";
 
 export type { PlatformFocus } from "./platform-tools-shared.js";
 
@@ -51,6 +53,8 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   onSaveAutoReplies?: (openid: string, rules: Array<{ keyword: string; reply: string; match: "contains" | "exact" }>) => Promise<{ ok: boolean; error?: string }>;
 }) {
   useLocale(); // 跟随宿主语言
+  useFeatureUiVersion(); // 跟随已加载功能插件刷新子页
+  const featureLoaded = (name: string) => isFeatureUiLoaded(name);
   const [busy, setBusy] = React.useState("");
 
   /** 统一动作包装：busy / 错误 / 成功提示（后两者上报给详情页）。 */
@@ -76,7 +80,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
       ...extra,
     }, busy === key ? t("common.loading") : label);
 
-  // ── 群候选：配置白名单 + 归档出现过的群 + 已配置覆盖的群 ──────────────────
+  // ── 群候选：配置白名单 + 会话目录（独立于归档）+ 已配置覆盖的群 ────────────
   const [groupOptions, setGroupOptions] = React.useState<GroupOption[]>([]);
   const groupsKey = groups.join("\u0000");
   const overrideIdsKey = Object.keys(groupOverrides ?? {}).join("\u0000");
@@ -91,7 +95,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
       .map((g) => ({ value: g, label: g, source: "config" as const }));
     setGroupOptions(opts);
     if (appId) {
-      void rpcCall("platform.archiveChats", { appId }).then((res) => {
+      void rpcCall("chats.list", { appId }).then((res) => {
         if (!alive || !res.ok) return;
         const chats = (val(res)?.chats ?? []) as Array<{
           scope: string; openid: string; lastSenderName: string; lastTs: string; count: number;
@@ -202,23 +206,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     const max = clampDur(o.max, fallback.max);
     return min <= max ? { min, max } : { min: max, max: min };
   };
-  /** 单一范围；兼容旧的三档数字/三档范围，合并成总范围。 */
-  const normalizeDuration = (raw: any): DurRange => {
-    if (raw && typeof raw === "object" && (raw.min !== undefined || raw.max !== undefined)) {
-      return oneDurRange(raw, DEFAULT_DURATION);
-    }
-    const legacy = raw && typeof raw === "object"
-      ? (["light", "medium", "severe"] as const).map((lv) => raw[lv]).filter((v) => v !== undefined)
-      : [];
-    if (legacy.length) {
-      const ranges = legacy.map((v) => oneDurRange(v, DEFAULT_DURATION));
-      return {
-        min: Math.min(...ranges.map((r) => r.min)),
-        max: Math.max(...ranges.map((r) => r.max)),
-      };
-    }
-    return oneDurRange(raw, DEFAULT_DURATION);
-  };
+  const normalizeDuration = (raw: any): DurRange => oneDurRange(raw, DEFAULT_DURATION);
   const rangeMid = (r: DurRange): number => Math.round((r.min + r.max) / 2);
   const emptyModConfig = (): ModConfig => ({
     enabled: false, categories: [...MOD_CATS], rules: [],
@@ -581,7 +569,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     return fmt("pt.menuSaved", String(val(res)?.version ?? "?"));
   });
   const genMenu = () => {
-    setMenuJson(JSON.stringify(COMMAND_MENU_ITEMS.map((c) => ({
+    setMenuJson(JSON.stringify(availableCommandMenuItems(featureLoaded).map((c) => ({
       type: "send_message", name: c.name, send_message: c.cmd,
     })), null, 2));
     setMenuDirty(true);
@@ -620,8 +608,8 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
   // command 类型按钮的「名称」即点击后填入输入框的命令文本（官方限制最多 14 字符）。
   // 用函数而非模块常量构造，避免 t() 在模块加载时冻结语言。
   const panelCmdChoices = (): Array<{ cmd: string; labelKey: string }> =>
-    PANEL_COMMANDS.map((cmd) => ({ cmd, labelKey: PANEL_CMD_LABELS[cmd]! }));
-  const panelCmdCmds = PANEL_COMMANDS;
+    availablePanelCommands(featureLoaded).map((cmd) => ({ cmd, labelKey: PANEL_CMD_LABELS[cmd]! }));
+  const panelCmdCmds = availablePanelCommands(featureLoaded);
 
   const loadPanels = () => void run("panels.load", async () => {
     const res = await rpcCall("platform.panels.list", { appId, scope: "group" });
@@ -1721,6 +1709,14 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
     if (focus.joinTab) setJaInnerTab(focus.joinTab);
     if (focus.modTab) setModInnerTab(focus.modTab);
   }, [focus?.nav, focus?.joinTab, focus?.modTab]);
+
+  // 功能块关闭后若当前正停在对应子页，自动退回仍可用的第一项，避免内容空白。
+  React.useEffect(() => {
+    const keys = GROUP_NAV_KEYS;
+    if (navKey.startsWith("g:") && !keys.includes(navKey.slice(2))) {
+      setNavKey(`g:${keys[0] ?? "info"}`);
+    }
+  }, [navKey]);
 
   // 从控制台其它菜单切回来时 group 由外层带(!group)恢复，重新校验权限以加载数据；
   // group 未变（如仅切子 Tab）时不重复请求。

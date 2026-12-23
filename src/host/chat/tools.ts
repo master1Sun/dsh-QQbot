@@ -66,7 +66,6 @@ function describeEntry(entry: ScheduleEntry, index: number): Record<string, unkn
           resultMode: entry.resultMode ?? "raw",
           ...(entry.parsePrompt ? { parsePrompt: entry.parsePrompt } : {}),
           gate: entry.gate ?? "always",
-          ...(entry.tool ? { tool: entry.tool, args: entry.args ?? {} } : {}),
         }
       : { content: entry.content }),
     // 任务契约（ai / tool 两种模式通用）。
@@ -135,6 +134,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
     kind: "image" | "video" | "file",
     content?: string,
   ): Promise<void> => {
+    if (!bot.archiver || !bot.archiver.isEnabled()) return;
     const mode = bot.config.archiveMedia ?? "off";
     if (!mediaModeAllows(mode, kind)) return;
     const media = source.url
@@ -307,9 +307,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
           verify: {
             type: "boolean",
             description: "任务契约·发送前自校验（ai/tool 模式）：开启后投递前复核草稿是否满足契约，不达标则不发送（tool 模式为独立模型二次复核，ai 模式为强化自查）"
-          },
-          tool: { type: "string", description: "@deprecated 旧版动作 id，已由 command 取代" },
-          args: { type: "object", description: "@deprecated 旧版动作参数，已由 command 取代" }
+          }
         },
         required: ["type"],
         additionalProperties: false,
@@ -323,7 +321,6 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
           cwd?: string; timeoutMs?: number; env?: Record<string, string>;
           resultMode?: string; parsePrompt?: string; gate?: string;
           goal?: string; notifyWhen?: string; verify?: boolean;
-          tool?: string; args?: Record<string, unknown>;
         };
         const result = await store.add({
           scope,
@@ -347,8 +344,6 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
           goal: a.goal,
           notifyWhen: a.notifyWhen,
           verify: a.verify,
-          tool: a.tool,
-          args: a.args,
           appId,
           mode: a.mode,
         });
@@ -892,8 +887,24 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
   ];
 }
 
-/** 把工具注册到 host（全局）；返回卸载函数。 */
-export function registerQqbotTools(ctx: Context, deps: QqbotToolsContext): () => void {
+/** 工具 → 所属功能块（与 cordis.patch.yml 的 config.feature 对应）。 */
+export const TOOL_FEATURE: Readonly<Record<string, string>> = {
+  qqbot_schedule_list: "schedule",
+  qqbot_schedule_add: "schedule",
+  qqbot_schedule_remove: "schedule",
+  qqbot_schedule_set: "schedule",
+  qqbot_schedule_update: "schedule",
+  qqbot_memory_add: "memory",
+  qqbot_memory_list: "memory",
+  qqbot_memory_clear: "memory",
+  qqbot_manage: "guild",
+  qqbot_api_help: "guild",
+  qqbot_api_call: "guild",
+  qqbot_request_approval: "group",
+};
+
+/** 把工具注册到 host（全局）；feature 非空时只注册属于该功能块的工具。返回卸载函数。 */
+export function registerQqbotTools(ctx: Context, deps: QqbotToolsContext, feature?: string): () => void {
   // 旧版 cordis 没有 ctx.get，此时直接视为「服务不可用」，而不是抛 TypeError。
   const runtime = (typeof ctx.get === "function" ? ctx.get("tools", false) : undefined) as
     | { register(definition: ToolDefinition): () => void }
@@ -904,6 +915,7 @@ export function registerQqbotTools(ctx: Context, deps: QqbotToolsContext): () =>
   }
   const disposers: Array<() => void> = [];
   for (const definition of buildQqbotTools(deps)) {
+    if (feature && (TOOL_FEATURE[definition.name] ?? "core") !== feature) continue;
     try {
       disposers.push(runtime.register(definition));
     } catch (error) {

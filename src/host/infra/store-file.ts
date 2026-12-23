@@ -1,10 +1,8 @@
 /**
- * 插件持久化存储（多机器人·全新结构）：
+ * 插件持久化存储（多机器人·SQLite）：
  *
- *   ~/.dsh/qqbot/bots.json    机器人库（唯一事实来源）
- *     { primaryAppId, bots: [{ appId, appSecret, source, savedAt, enabled, config }] }
- *   ~/.dsh/qqbot/global.json  全局项：管理令牌 + 新机器人默认配置
- *   ~/.dsh/qqbot/credentials.json  仅 CLI/调试导出的当前主机器人凭据（不再是配置来源）
+ *   全部配置与状态统一存于 ~/.dsh/qqbot/qqbot.db；逻辑键沿用旧文件名
+ *   （bots.json / global.json / credentials.json 等），仅 bots.json 从旧盘迁移。
  *
  * 设计要点：
  *  - 凭据/传输（appId、secret、secretEnv、apiBase、tokenUrl）与连接状态按机器人独立；
@@ -13,17 +11,11 @@
  */
 import { CONFIG_FIELD_KEYS } from "../../shared/config-schema.js";
 import { CONFIG_DEFAULTS } from "../../shared/config-defaults.js";
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { readFile as dbReadFile, rm as dbRm, writeFile as dbWriteFile } from "./db-fs.js";
+import { pluginDataDir } from "./paths.js";
 
-/** DSH 家目录下的插件数据目录。 */
-export function pluginDataDir(): string {
-  const home = process.env.HOME || process.env.USERPROFILE || homedir();
-  const dshHome = process.env.DSH_HOME || join(home, ".dsh");
-  return join(dshHome, "qqbot");
-}
+export { pluginDataDir } from "./paths.js";
 
 export const credentialsPath = () => join(pluginDataDir(), "credentials.json");
 export const botsPath = () => join(pluginDataDir(), "bots.json");
@@ -31,13 +23,13 @@ export const globalPath = () => join(pluginDataDir(), "global.json");
 
 async function readJson<T>(path: string): Promise<T | null> {
   try {
-    return JSON.parse(await readFile(path, "utf8")) as T;
+    return JSON.parse(await dbReadFile(path, "utf8")) as T;
   } catch {
     return null;
   }
 }
 
-/** 读取插件数据目录下的任意 JSON 文件。 */
+/** 读取插件数据目录下的任意 JSON 键（实际存于 qqbot.db）。 */
 export function readStoreJson<T>(path: string): Promise<T | null> {
   return readJson<T>(path);
 }
@@ -48,10 +40,10 @@ export function readStoreJson<T>(path: string): Promise<T | null> {
  */
 const writeChains = new Map<string, Promise<unknown>>();
 
-/** 原子写入（随机 tmp + rename），凭据文件限制 0600；同路径写串行化。 */
-export async function writeJson(path: string, value: unknown, { privateFile = false } = {}): Promise<void> {
+/** 原子写入 qqbot.db（按逻辑路径作为键，同路径写串行化）。 */
+export async function writeJson(path: string, value: unknown, _options: { privateFile?: boolean } = {}): Promise<void> {
   const prev = writeChains.get(path) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(() => writeJsonOnce(path, value, privateFile));
+  const next = prev.catch(() => undefined).then(() => writeJsonOnce(path, value));
   writeChains.set(path, next);
   try {
     await next;
@@ -61,60 +53,11 @@ export async function writeJson(path: string, value: unknown, { privateFile = fa
   }
 }
 
-/**
- * Windows 上 rename 偶发 EPERM/EACCES/EBUSY（杀毒、索引器、别的进程正持有句柄）。
- * 这类占用是瞬时的，短退避重试几次比直接报错有用得多。
- */
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  const RETRIES = 5;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      const transient = code === "EPERM" || code === "EACCES" || code === "EBUSY";
-      if (!transient || attempt >= RETRIES) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
-    }
-  }
+async function writeJsonOnce(path: string, value: unknown): Promise<void> {
+  await dbWriteFile(path, JSON.stringify(value, null, 2), "utf8");
 }
 
-async function writeJsonOnce(path: string, value: unknown, privateFile: boolean): Promise<void> {
-  await mkdir(pluginDataDir(), { recursive: true });
-  // tmp 名带随机后缀：同进程并发写不同内容时不会复用同一个临时文件。
-  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  const text = JSON.stringify(value, null, 2);
-  try {
-    await writeFile(tmp, text, privateFile ? { mode: 0o600, encoding: "utf8" } : "utf8");
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw error;
-  }
-  try {
-    // 直接 rename 覆盖：Node 的 rename 在 Windows 上是 MoveFileEx(MOVEFILE_REPLACE_EXISTING)，
-    // 本来就能覆盖已存在文件。**不要先 rm 目标**——两条坑都踩过：
-    //   1) 宿主进程里的 rm 可能被安全删除类工具接管（本机 WorkBuddy 的 safe-delete shim），
-    //      删完留着句柄，紧接着 rename 就 EPERM，落盘失败（实测 schedules.json 反复失败，
-    //      连带 AI 脚本生成永远卡在「生成中」）；
-    //   2) rm 成功而 rename 失败时，目标文件直接消失——数据丢失窗口。
-    await renameWithRetry(tmp, path);
-  } catch (error) {
-    // 兜底：个别环境 rename 覆盖确实被拒（EEXIST/EPERM），退回「先删再改名」。
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EEXIST" || code === "EPERM" || code === "EACCES") {
-      try {
-        await rm(path, { force: true });
-        await renameWithRetry(tmp, path);
-        return;
-      } catch { /* 落到下面统一清理并抛出原始错误 */ }
-    }
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
-/** 原子写入插件数据目录下的任意 JSON 文件。 */
+/** 原子写入 qqbot.db 中的任意 JSON 键。 */
 export function writeStoreJson(path: string, value: unknown): Promise<void> {
   return writeJson(path, value);
 }
@@ -270,6 +213,8 @@ export interface StoredBot {
   source: "qr" | "manual";
   savedAt: string;
   userOpenid?: string;
+  /** 用户自定义显示名称（空/缺省时界面回退平台昵称或脱敏 AppID）。 */
+  name?: string;
   /** 是否建立连接并收发消息（默认 true，可单独停用）。 */
   enabled: boolean;
   /** 该机器人独立的行为配置。 */
@@ -303,7 +248,7 @@ const EMPTY_BOTS: BotsFile = { bots: [] };
 
 /** 读取机器人库；文件缺失或结构非法 → 空库（全新结构，不做旧格式迁移）。 */
 export async function loadBotsFile(): Promise<BotsFile> {
-  const raw = await readJson<BotsFile & { shared?: Record<string, unknown> | null }>(botsPath());
+  const raw = await readJson<BotsFile>(botsPath());
   const data = raw ?? null;
   if (!data || !Array.isArray(data.bots)) return { ...EMPTY_BOTS, bots: [] };
   let normalized = false;
@@ -322,17 +267,7 @@ export async function loadBotsFile(): Promise<BotsFile> {
     : bots[0]?.appId;
   const file: BotsFile = { primaryAppId, bots };
 
-  // 兼容迁移：旧「全局共享」版把行为配置抽到顶层 shared、各机器人 config 被剥离。
-  // 改回每机器人独立后，把 shared 重新并回每个机器人 config（shared 字段随后丢弃）。
-  const legacy = data.shared && typeof data.shared === "object" ? data.shared : null;
-  if (legacy && Object.keys(legacy).length > 0) {
-    for (const bot of bots) {
-      bot.config = { ...legacy, ...bot.config };
-    }
-    (file as BotsFile & { shared?: unknown }).shared = undefined;
-    normalized = true;
-  }
-  // 补齐 / 迁移后统一落盘一次（已完整的配置不会触发，避免无谓写入）。
+  // 补齐后统一落盘一次（已完整的配置不会触发，避免无谓写入）。
   if (normalized) await saveBotsFile(file);
   return file;
 }
@@ -377,6 +312,17 @@ export async function patchBotConfig(
     else next[key] = value as StoredBotConfig[string];
   }
   bot.config = next;
+  return saveBotsFile(file);
+}
+
+/** 设置 / 清空某个机器人的自定义显示名称（空串即恢复默认名称）。 */
+export async function setBotName(appId: string, name: string): Promise<BotsFile> {
+  const file = await loadBotsFile();
+  const bot = file.bots.find((b) => b.appId === appId);
+  if (!bot) return file;
+  const next = name.trim();
+  if (next) bot.name = next;
+  else delete bot.name;
   return saveBotsFile(file);
 }
 
@@ -441,5 +387,5 @@ export async function saveCredentials(credentials: StoredCredentials): Promise<v
 }
 
 export async function clearCredentialsFile(): Promise<void> {
-  await rm(credentialsPath(), { force: true });
+  await dbRm(credentialsPath(), { force: true });
 }

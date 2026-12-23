@@ -1,5 +1,5 @@
 /**
- * SVG 图标组件：QQ 企鹅 / 目录 / 上一级 / QQ 机器人品牌 glyph。
+ * SVG 图标组件：QQ 企鹅 / 目录 / 上一级 / QQ 机器人品牌 glyph / 主机器人皇冠。
  */
 import { h } from "./i18n/index.js";
 
@@ -67,4 +67,32 @@ export function QqBotGlyph(props: {
     h("circle", { cx: 9.5, cy: 12.2, r: 1.5, fill: "currentColor", stroke: "none" }),
     h("circle", { cx: 14.5, cy: 12.2, r: 1.5, fill: "currentColor", stroke: "none" }),
     h("path", { d: "M9.4 15.2 Q12 17.2 14.6 15.2", strokeWidth: 1.5 }));
+}
+
+/** 主机器人皇冠角标：金色实心 + 深棕描边，压在任意头像底色上都清晰。 */
+export function PrimaryCrown(props: { className?: string; title?: string }) {
+  return h("svg", {
+    className: props.className,
+    viewBox: "0 0 24 24",
+    focusable: "false",
+    "aria-hidden": props.title ? "false" : "true",
+    role: props.title ? "img" : undefined,
+    "aria-label": props.title,
+  },
+    props.title ? h("title", {}, props.title) : null,
+    h("path", {
+      fill: "currentColor",
+      stroke: "#7a4e00",
+      strokeWidth: 1.4,
+      strokeLinejoin: "round",
+      paintOrder: "stroke",
+      d: "M3.2 6.3 7.6 10.6 12 4.2l4.4 6.4 4.4-4.3-1.4 11.8a1.2 1.2 0 0 1-1.2 1.1H5.8a1.2 1.2 0 0 1-1.2-1.1L3.2 6.3Z",
+    }),
+    h("path", {
+      fill: "none", stroke: "#7a4e00", strokeWidth: 1.1, strokeLinecap: "round",
+      d: "M5.4 16.2h13.2",
+    }),
+    h("circle", { cx: 3.2, cy: 6.1, r: 1.4, fill: "currentColor", stroke: "#7a4e00", strokeWidth: 1 }),
+    h("circle", { cx: 12, cy: 4, r: 1.5, fill: "currentColor", stroke: "#7a4e00", strokeWidth: 1 }),
+    h("circle", { cx: 20.8, cy: 6.1, r: 1.4, fill: "currentColor", stroke: "#7a4e00", strokeWidth: 1 }));
 }

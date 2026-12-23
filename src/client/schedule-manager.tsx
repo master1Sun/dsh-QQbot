@@ -20,8 +20,9 @@ import { createPortal } from "react-dom";
 import { fmt, h, t } from "./i18n/index.js";
 import type { RpcCall } from "./types.js";
 import { TextInput, TextArea, confirmDlg, editRow, errText, formatTime, val } from "./ui.js";
+import { showToast } from "./toast.js";
 import { CronInput } from "./cron-picker.js";
-import { OpenIdPicker, useArchiveChats, type ChatOption } from "./id-picker.js";
+import { OpenIdPicker, useRegisteredChats, type ChatOption } from "./id-picker.js";
 import { useGroupInfos } from "./group-info.js";
 import { useGroupJoinTimes } from "./group-join.js";
 import { isEnglish, useLocale } from "./i18n/index.js";
@@ -251,10 +252,10 @@ export function ScheduleManager(props: {
   // 订阅宿主语言切换：本组件也会挂在右侧面板（不在设置页重渲染链路内），需自行刷新文案。
   useLocale();
 
-  /** 统一提示出口：传入 toast 时走平台 toast（如文件工作台 ctx.toast）；否则回退内嵌提示条。 */
+  /** 统一提示出口：传入 toast 时走平台 toast（如文件工作台 ctx.toast）；否则走右上角浮层。 */
   const notify = (ok: boolean, text: string): void => {
     if (toast) toast(ok ? "ok" : "error", text);
-    else setSchedNotice({ ok, text });
+    else showToast(text, { tone: ok ? "success" : "error" });
   };
 
   const [scheduleModal, setScheduleModal] = React.useState<{
@@ -286,7 +287,6 @@ export function ScheduleManager(props: {
   } | null>(null);
   /** 「查看」详情：非 null 时列表区被替换为该任务的执行逻辑流程图。 */
   const [scheduleViewing, setScheduleViewing] = React.useState<Record<string, any> | null>(null);
-  const [schedNotice, setSchedNotice] = React.useState<{ ok: boolean; text: string } | null>(null);
   /** 分组折叠态：scope（group / c2c）→ 是否收起。默认全部展开。 */
   const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
   /** 失败原因展开态：任务 id → 是否展开完整报错（默认收起到 3 行）。 */
@@ -327,15 +327,15 @@ export function ScheduleManager(props: {
     };
   }, [opsMenu]);
   // 归档会话聚合：为「接收方 openid」提供 id+名称下拉候选（挂载即拉取当前机器人）。
-  const archiveChats = useArchiveChats(rpcCall, detailAppId);
+  const registeredChats = useRegisteredChats(rpcCall, detailAppId);
   // 群资料共享缓存：为列表分组头 / 复制弹窗提供真实群名（与归档弹窗、选择器共用，避免重复打接口）。
   // 覆盖「已有任务的群」+「归档里的群」，两者去重；复制弹窗才能列出本机可见的全部群。
   const groupIds = React.useMemo(() => {
     const ids = new Set<string>();
     for (const e of scheduleModal.items) if (e.scope === "group" && e.openid) ids.add(String(e.openid));
-    for (const c of archiveChats.chats) if (c.scope === "group" && c.openid) ids.add(c.openid);
+    for (const c of registeredChats.chats) if (c.scope === "group" && c.openid) ids.add(c.openid);
     return [...ids];
-  }, [scheduleModal.items, archiveChats.chats]);
+  }, [scheduleModal.items, registeredChats.chats]);
   const groupInfoMap = useGroupInfos(rpcCall, detailAppId, groupIds);
   // 入群时间：供按群分组稳定排序（越早入群越靠上），与群资料共用同一批 group id。
   const joinTimes = useGroupJoinTimes(rpcCall, detailAppId, groupIds);
@@ -363,13 +363,6 @@ export function ScheduleManager(props: {
       setScheduleModal((prev) => (prev ? { ...prev, loading: false, error: errText(res.error) } : prev));
     }
   };
-
-  // 提示条自动收起：无论成功还是失败，8 秒后清空（失败原因在列表卡片的错误行里仍可看到）。
-  React.useEffect(() => {
-    if (!schedNotice || toast) return;
-    const timer = setTimeout(() => setSchedNotice(null), 8000);
-    return () => clearTimeout(timer);
-  }, [schedNotice]);
 
   /**
    * 脚本生成是后台异步的（保存后 genStatus=pending）：列表里只要还有任务在生成，
@@ -769,7 +762,6 @@ export function ScheduleManager(props: {
   /** 测试执行一次：真实发送，但不计入主动消息配额、不改下次触发时间。 */
   const runOnceSchedule = async (id: string) => {
     if (!id) return;
-    setSchedNotice(null);
     setScheduleTesting(id);
     try {
       await runAsBackgroundTask(
@@ -800,13 +792,13 @@ export function ScheduleManager(props: {
   const groupName = (openid: string): string => {
     const real = groupInfoMap[openid]?.group_name;
     if (real) return String(real);
-    const hit = archiveChats.chats.find((c) => c.openid === openid && c.scope === "group");
+    const hit = registeredChats.chats.find((c) => c.openid === openid && c.scope === "group");
     return hit?.lastSenderName ? fmt("idpick.memberSuffix", shortId(openid), hit.lastSenderName) : shortId(openid);
   };
   /** 归档候选反查展示名：单聊=昵称；群聊=真实群名（失败回退最近发言成员提示）。 */
   const chatLabel = (openid: string, scope?: string): string => {
     if (scope === "group") return groupName(openid);
-    const hit = archiveChats.chats.find((c) => c.openid === openid);
+    const hit = registeredChats.chats.find((c) => c.openid === openid);
     const name = hit ? (hit.scope === "c2c" ? hit.name : hit.lastSenderName) : "";
     if (!name) return shortId(openid);
     return hit && hit.scope === "group" ? fmt("idpick.memberSuffix", shortId(openid), name) : `${shortId(openid)}（${name}）`;
@@ -920,9 +912,9 @@ export function ScheduleManager(props: {
       if (ta !== tb) return ta - tb;
       return a.openid.localeCompare(b.openid);
     });
-    // chatLabel 依赖 groupInfoMap / archiveChats，排序依赖 joinTimes，均需重算。
+    // chatLabel 依赖 groupInfoMap / registeredChats，排序依赖 joinTimes，均需重算。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleItems, groupInfoMap, archiveChats.chats, joinTimes, isEnglish()]);
+  }, [visibleItems, groupInfoMap, registeredChats.chats, joinTimes, isEnglish()]);
 
   /** 时间视图：全部任务按 nextRunAt 升序平铺（无下次时间排末尾）。 */
   const timelineItems = React.useMemo(
@@ -1670,7 +1662,7 @@ export function ScheduleManager(props: {
     const srcScope = copySource?.scope === "c2c" ? "c2c" : "group";
     // 候选 = 归档会话 ∪ 已有定时任务的会话（去重）。归档为空时也能从已有任务里挑群复制。
     const byOpenid = new Map<string, ChatOption>();
-    archiveChats.chats.forEach((c: ChatOption) => {
+    registeredChats.chats.forEach((c: ChatOption) => {
       if (c.scope === srcScope) byOpenid.set(c.openid, c);
     });
     scheduleModal.items.forEach((it: any) => {
@@ -1684,7 +1676,7 @@ export function ScheduleManager(props: {
       const name = c.scope === "group" ? groupName(c.openid) : c.name;
       return c.openid.toLowerCase().includes(q) || (name || "").toLowerCase().includes(q);
     });
-  }, [copyQuery, copySource, archiveChats.chats, groupInfoMap, scheduleModal.items]);
+  }, [copyQuery, copySource, registeredChats.chats, groupInfoMap, scheduleModal.items]);
 
   /** 任务内容全文弹窗：点卡片「展开全文」打开，独立展示完整内容 + 元信息。 */
   const renderContentDialog = () => {
@@ -1934,13 +1926,13 @@ export function ScheduleManager(props: {
                       t("sched.form.recipient"),
                       t("sched.form.recipientHintPicker"),
                       h(OpenIdPicker, {
-                        chats: archiveChats.chats,
+                        chats: registeredChats.chats,
                         rpcCall,
                         appId: detailAppId,
                         scope: ed.scope === "group" ? "group" : "c2c",
                         value: String(ed.openid ?? ""),
-                        loading: archiveChats.loading,
-                        error: archiveChats.error,
+                        loading: registeredChats.loading,
+                        error: registeredChats.error,
                         onChange: (v: string) => setEditField("openid", v),
                         ariaLabel: t("sched.form.recipient"),
                       }),
@@ -2066,14 +2058,7 @@ export function ScheduleManager(props: {
             "div",
             { className: `qbot-modalList${scheduleModal.loading && scheduleModal.items.length > 0 ? " is-refreshing" : ""}` },
             [
-              schedNotice && !toast
-                ? h(
-                    "div",
-                    { key: "notice", className: `qbot-schedNotice is-autoHide${schedNotice.ok ? "" : " is-error"}` },
-                    schedNotice.text,
-                  )
-                : null,
-              // 吸顶：列表顶端固定「新建任务」与 notice，仅内层列表滚动。
+              // 吸顶：列表顶端固定「新建任务」，仅内层列表滚动。
               h(
                 "div",
                 { key: "scroll", className: "qbot-modalListScroll" },

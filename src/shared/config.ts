@@ -387,7 +387,7 @@ export function resolveConfig({ entry = {}, stored = {}, credentials = {} }: Con
     source: str(pick("source") as string) || "primary-qq",
     adminToken: str(pick("adminToken") as string),
     workspacePath: str(pick("workspacePath") as string) || process.cwd(),
-    // chatMode / directHistoryMax 仅按群配置可设，全局层固定默认，忽略旧文件残留。
+    // chatMode / directHistoryMax 仅按群配置可设，全局层固定默认。
     chatMode: "agent",
     directHistoryMax: 20,
     hideInDshChat: boolOr(pick("hideInDshChat"), false),

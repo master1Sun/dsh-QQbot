@@ -7,7 +7,7 @@
  * `~/.dsh/qqbot/stream-diag.log`：append-only，超过 128KB 自动滚一份 .1，
  * 写失败一律吞掉——诊断绝不能影响回复本身。
  */
-import { appendFile, rename, stat } from "node:fs/promises";
+import { appendFile, rename, stat } from "../infra/db-fs.js";
 import { join } from "node:path";
 import { pluginDataDir } from "../infra/store-file.js";
 

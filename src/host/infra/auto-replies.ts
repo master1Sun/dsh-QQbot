@@ -3,7 +3,7 @@
  *   ~/.dsh/qqbot/auto-replies.json
  *     { "<群openid>": [{ keyword, reply, match }] }
  */
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "./db-fs.js";
 import { join } from "node:path";
 import { resolveAutoReplies, type AutoReplyRule } from "../../shared/config.js";
 import { pluginDataDir, writeJson } from "./store-file.js";

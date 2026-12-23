@@ -5,7 +5,7 @@
  * 落盘；启动时读回并与内存计数取 max 合并（计数单调递增，max 合并对竞态安全），
  * 重启不清零。复位 = 内存清零 + 立即落盘（reset）。
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "./db-fs.js";
 import { join } from "node:path";
 import { pluginDataDir } from "./store-file.js";
 import { toShanghaiISO } from "../../shared/time.js";
