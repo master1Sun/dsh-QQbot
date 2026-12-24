@@ -258,7 +258,7 @@ export const zh: Readonly<Record<string, string>> = Object.freeze({
   "ai.disclaimerGroup": "在 agent 聊天里说一句话就能管理群聊，操作立即生效；常见指令本地快速识别，复杂需求交给 AI 理解。执行记录自动留档，重启后依然可查阅。",
   "ai.disclaimerGuild": "在 agent 聊天里说一句话就能管理频道，操作立即生效；常见指令本地快速识别，复杂需求交给 AI 理解。执行记录自动留档，重启后依然可查阅。",
   "features.disabledTitle": "「{0}」尚未启用",
-  "features.disabledHint": "请在插件管理 → QQ 机器人 · 基础连接 的详情中开启对应模块。",
+  "features.disabledHint": "请在 dsh 插件管理中开启对应的 QQ 机器人功能插件，开启后无需重启即可使用。",
 });
 
 export const en: Readonly<Record<string, string>> = Object.freeze({
@@ -516,5 +516,5 @@ export const en: Readonly<Record<string, string>> = Object.freeze({
   "ai.disclaimerGroup": "Manage this group just by saying it in the agent chat — actions take effect immediately. Common commands are handled locally, while more complex requests are understood by AI. Every action is logged automatically and stays available after a restart.",
   "ai.disclaimerGuild": "Manage this guild just by saying it in the agent chat — actions take effect immediately. Common commands are handled locally, while more complex requests are understood by AI. Every action is logged automatically and stays available after a restart.",
   "features.disabledTitle": "\"{0}\" is not enabled",
-  "features.disabledHint": "Enable the corresponding module in Plugin Manager → QQ Bot · Core details.",
+  "features.disabledHint": "Enable the corresponding QQ Bot plugin in Plugin Manager. It takes effect without restarting.",
 });

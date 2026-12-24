@@ -67,6 +67,6 @@ test("运营总览与入站链路：核心指标不依赖消息归档，归档�
   assert.match(overview, /getOverviewSectionContributions\(\)/);
   assert.ok(!overview.includes('rpcCall("archive.stats"'), "归档统计不再写在核心概览里");
   assert.match(archiveUi, /rpcCall\("archive\.stats"/);
-  assert.match(archivePlugin, /registerFeatureUi\(\{/);
+  assert.match(archivePlugin, /registerFeatureUi\(archiveFeatureUi\(\)\)/);
   assert.ok(!overview.includes('rpcCall("stats.tokens"'), "Token 用量已独立到 TokenUsagePane");
 });

@@ -27,43 +27,63 @@ interface SchedSendEvent {
 const WS_PATH = "/qqbot-settings/events";
 const RECONNECT_MAX_MS = 30_000;
 
-let installed = false;
+let activeStop: (() => void) | null = null;
 
-export function installSchedSendTasks(): void {
-  if (installed || typeof window === "undefined") return;
-  installed = true;
-  connectWithBackoff();
+/** 安装定时发送后台任务桥接（定时消息功能开启时调用），返回卸载函数。 */
+export function installSchedSendTasks(): () => void {
+  if (typeof window === "undefined") return () => {};
+  if (activeStop) return activeStop;
+  activeStop = connectWithBackoff();
+  const stop = activeStop;
+  return () => {
+    if (activeStop !== stop) return;
+    activeStop = null;
+    stop();
+  };
 }
 
-/** 带退避重连的 WebSocket：指数退避至 30s 封顶，连上成功即复位退避。 */
-function connectWithBackoff(): void {
+/** 带退避重连的 WebSocket：指数退避至 30s 封顶，返回停止函数。 */
+function connectWithBackoff(): () => void {
+  let stopped = false;
   let backoff = 1_000;
+  let socket: WebSocket | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const open = (): void => {
-    let ws: WebSocket;
+    if (stopped) return;
     try {
-      ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${WS_PATH}`);
+      socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${WS_PATH}`);
     } catch {
       scheduleReconnect();
       return;
     }
-    ws.onopen = () => {
+    socket.onopen = () => {
       backoff = 1_000;
     };
-    ws.onmessage = (ev) => {
-      handleFrame(typeof ev.data === "string" ? ev.data : "");
+    socket.onmessage = (ev) => {
+      if (!stopped) handleFrame(typeof ev.data === "string" ? ev.data : "");
     };
-    ws.onclose = () => scheduleReconnect();
-    ws.onerror = () => {
+    socket.onclose = () => {
+      if (!stopped) scheduleReconnect();
+    };
+    socket.onerror = () => {
       try {
-        ws.close();
+        socket?.close();
       } catch { /* 已关闭 */ }
     };
   };
   const scheduleReconnect = (): void => {
-    setTimeout(open, backoff);
+    if (stopped) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(open, backoff);
     backoff = Math.min(backoff * 2, RECONNECT_MAX_MS);
   };
   open();
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    try { socket?.close(); } catch { /* 已关闭 */ }
+    socket = null;
+  };
 }
 
 /** 解析一帧广播：只认 sched-send；登记后台任务时工作台不可用则丢弃。 */

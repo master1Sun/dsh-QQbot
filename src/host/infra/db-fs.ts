@@ -54,10 +54,21 @@ function del(path: string): void {
   db.prepare("DELETE FROM kv_blob WHERE path = ?").run(path);
 }
 
+/** 转义 LIKE 通配符。 */
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
 function delPrefix(prefix: string): void {
   const db = getDb();
-  db.prepare("DELETE FROM kv_text WHERE path = ? OR path LIKE ?").run(prefix, `${prefix}/%`);
-  db.prepare("DELETE FROM kv_blob WHERE path = ? OR path LIKE ?").run(prefix, `${prefix}/%`);
+  if (!prefix) {
+    db.prepare("DELETE FROM kv_text").run();
+    db.prepare("DELETE FROM kv_blob").run();
+    return;
+  }
+  const pattern = `${escapeLike(prefix)}/%`;
+  db.prepare("DELETE FROM kv_text WHERE path = ? OR path LIKE ? ESCAPE '\\'").run(prefix, pattern);
+  db.prepare("DELETE FROM kv_blob WHERE path = ? OR path LIKE ? ESCAPE '\\'").run(prefix, pattern);
 }
 
 function allPaths(): string[] {
@@ -197,7 +208,7 @@ export async function rename(from: string, to: string): Promise<void> {
       continue;
     }
     // 目录重命名：整体迁移前缀
-    const rows = db.prepare(`SELECT path, content, updated_at FROM ${table} WHERE path LIKE ?`).all(`${a}/%`) as Array<{
+    const rows = db.prepare(`SELECT path, content, updated_at FROM ${table} WHERE path LIKE ? ESCAPE '\\'`).all(`${escapeLike(a)}/%`) as Array<{
       path: string; content: string | Uint8Array; updated_at: number;
     }>;
     for (const row of rows) {

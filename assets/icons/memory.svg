@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="gMem" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#db2777"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#gMem)"/>
+  <circle cx="50" cy="14" r="20" fill="#ffffff" opacity="0.10"/>
+  <rect x="19" y="19" width="26" height="26" rx="5" fill="none" stroke="#ffffff" stroke-width="3.4"/>
+  <circle cx="32" cy="32" r="4.2" fill="#ffffff"/>
+  <path d="M32 12v7M32 45v7M12 32h7M45 32h7M21 12v7M43 12v7M21 45v7M43 45v7M12 21h7M12 43h7M45 21h7M45 43h7" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+</svg>

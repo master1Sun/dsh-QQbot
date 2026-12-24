@@ -2,7 +2,7 @@
  * 群插件关键词自动回复规则的共享状态与保存。
  */
 import * as React from "react";
-import { errText, fmt, showToast, val, type RpcCall } from "@sunjuntao/dsh-qqbot";
+import { errText, fmt, showToast, val, type RpcCall } from "../runtime.js";
 
 export type AutoReplyRule = { keyword: string; reply: string; match: "contains" | "exact" };
 export type AutoReplyMap = Record<string, AutoReplyRule[]>;

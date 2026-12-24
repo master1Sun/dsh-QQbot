@@ -19,6 +19,7 @@ import {
   sumChatSummaries,
   ZERO_TOKEN_DAILY,
 } from "../src/host/infra/token-usage.js";
+import { shanghaiDay } from "../src/shared/time.js";
 
 // ── tokenDailyFromUsage：从宿主 TokenUsage 提取，脏值归零 ──────────────────────
 
@@ -172,15 +173,17 @@ test("mergeTokenChats：同 chatKey 同天逐字段取 max", () => {
 });
 
 test("trimTokenChats：每会话按天裁剪，过期会话整条丢弃", () => {
+  const dayAgo = (n: number) => shanghaiDay(new Date(Date.now() - n * 86400000));
+  const d2 = dayAgo(2), d1 = dayAgo(1), d0 = dayAgo(0);
   const chats: Record<string, any> = {
-    "group:old": { chatKey: "group:old", scope: "group", days: { "2026-01-01": { input: 9 } } },
+    "group:old": { chatKey: "group:old", scope: "group", days: { "2020-01-01": { input: 9 } } },
     "group:new": { chatKey: "group:new", scope: "group", days: {
-      "2026-12-20": { input: 1 }, "2026-12-21": { input: 2 }, "2026-12-22": { input: 3 },
+      [d2]: { input: 1 }, [d1]: { input: 2 }, [d0]: { input: 3 },
     } },
   };
   const trimmed = trimTokenChats(chats, 2);
   assert.equal(trimmed["group:old"], undefined);
-  assert.deepEqual(Object.keys(trimmed["group:new"]!.days), ["2026-12-21", "2026-12-22"]);
+  assert.deepEqual(Object.keys(trimmed["group:new"]!.days), [d1, d0]);
 });
 
 // ── 时段汇总：当日 / 当月 / 累计 ───────────────────────────────────────────────

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="gGuild" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#gGuild)"/>
+  <circle cx="50" cy="14" r="20" fill="#ffffff" opacity="0.10"/>
+  <path d="M14 26h9l14-9v30l-14-9h-9z" fill="#ffffff"/>
+  <rect x="20" y="38" width="5" height="10" rx="2" fill="#ffffff"/>
+  <path d="M42.5 25a10 10 0 0 1 0 14" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M47.5 20a17 17 0 0 1 0 24" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/>
+</svg>

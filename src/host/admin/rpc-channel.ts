@@ -1,18 +1,4 @@
-/**
- * 设置界面 RPC 通道（前缀 /qqbot-settings）。
- *
- * 背景：dsh 设置页「QQ 机器人」前端通过 `ctx.connection.rpc.call("/qqbot-settings", endpoint, payload)` 调用本插件。
- * 理论上应当用 `ctx.connection.rpc.handle("/qqbot-settings", handler)` 注册，但当前 dsh 版本里
- * `HostConnectionService.register()` 用的是 `owner = this.ctx`，而该 service 是在
- * `dsh-client-connection` 插件自己的 fiber context 上构造的（其 inject 只有 `["credentials"]`），
- * 因此 `owner.webServer` 解析会抛 `cannot get property "webServer" without inject`，
- * 自定义通道永远注册不上，请求穿透到静态兜底返回 HTTP 405。
- *
- * 框架自己挂 `/api` 时走的是
- * `ctx.inject(["webServer"], (webCtx) => webCtx.effect(() => webCtx.webServer.register(route)))`，
- * 本文件按同样方式自行注册 prefix 路由，并复刻 `rpcFetchHandler` 的报文校验与
- * 鉴权由 webServer 默认的 auth="required" 统一保证（与 `/api` 一致，fail closed）。
- */
+/** 设置界面 RPC 通道（前缀 /qqbot-settings）。 */
 import type { WebRoute, WebUpgradeRoute } from "@deepseek-ai/dsh-host-webserver";
 
 /** 与前端 `RPC_CHANNEL` 保持一致。 */
@@ -64,40 +50,39 @@ function failure(rpcId: string, code: string, message: string): Response {
 }
 
 export interface RpcChannelOptions {
-  /** 插件的 context：必须已 inject `webServer`（本文件会用它开 inject 子作用域）。 */
   ctx: {
     inject(names: readonly string[], callback: (subCtx: unknown) => unknown): unknown;
   };
   /** RPC 分发：endpoint → 结果。 */
   dispatch(endpoint: string, payload: Record<string, unknown>): Promise<unknown>;
-  /**
-   * `<channel>/events` 的 WebSocket 推送端点：通过鉴权栅栏后由调用方接管
-   * upgrade 后的 socket。未提供时不注册升级路由（升级请求直接被销毁）。
-   */
+  /** `<channel>/events` 的 WebSocket 接管回调，未提供时不注册升级路由。 */
   onWsUpgrade?: (req: import("node:http").IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => void;
 }
 
+class BodyTooLargeError extends Error {}
+
 /** 读取完整请求体。 */
 async function readRawBody(req: import("node:http").IncomingMessage): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isSafeInteger(declared) && declared > MAX_RPC_BODY_BYTES) {
+    req.resume();
+    throw new BodyTooLargeError("rpc body too large");
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += buf.length;
-    if (size > MAX_RPC_BODY_BYTES) throw new Error("rpc body too large");
+    if (size > MAX_RPC_BODY_BYTES) {
+      req.resume();
+      throw new BodyTooLargeError("rpc body too large");
+    }
     chunks.push(buf);
   }
   return Buffer.concat(chunks, size);
 }
 
-/**
- * 在具备 `webServer` 注入的作用域里注册设置界面 RPC 通道。
- *
- * 用 `ctx.inject(["webServer"], cb)` 而非直接读 `ctx.webServer`：
- * effect 的执行上下文会绑定到「读取到该服务的那个 context」，只有在 inject 命中
- * 的子作用域里 `webServer` 才可解析（框架挂 `/api` 也是同一写法）。
- * 卸载由该 inject 作用域的生命周期负责。
- */
+/** 注册设置界面 RPC 通道。 */
 export function registerRpcChannel({ ctx, dispatch, onWsUpgrade }: RpcChannelOptions): void {
   ctx.inject(["webServer"], (webCtxUnknown) => {
     const webCtx = webCtxUnknown as {
@@ -128,7 +113,12 @@ export function registerRpcChannel({ ctx, dispatch, onWsUpgrade }: RpcChannelOpt
         let body: unknown;
         try {
           body = JSON.parse((await readRawBody(req)).toString("utf8"));
-        } catch {
+        } catch (error) {
+          if (error instanceof BodyTooLargeError) {
+            res.writeHead(413);
+            res.end("rpc body too large");
+            return;
+          }
           res.writeHead(400);
           res.end("body is not JSON");
           return;
@@ -157,9 +147,6 @@ export function registerRpcChannel({ ctx, dispatch, onWsUpgrade }: RpcChannelOpt
 
     webCtx.effect(() => webCtx.webServer.register(route), `dsh-qqbot: ${RPC_CHANNEL} rpc channel`);
 
-    // WebSocket 推送端点：事件流不走请求通道，而是独占 `<channel>/events` 的
-    // HTTP upgrade（精确路径，与 RPC 前缀同名但互不干扰）。鉴权栅栏在这里手动
-    // 执行——upgrade 请求绕过 request 处理器，不会经过上面的自动栅栏。
     if (!onWsUpgrade) return;
     const upgradeRoute: WebUpgradeRoute = {
       path: `${RPC_CHANNEL}/events`,

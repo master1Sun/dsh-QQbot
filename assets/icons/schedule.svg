@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="gSched" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0891b2"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#gSched)"/>
+  <circle cx="50" cy="14" r="20" fill="#ffffff" opacity="0.10"/>
+  <circle cx="32" cy="33" r="18" fill="none" stroke="#ffffff" stroke-width="3.8"/>
+  <path d="M32 23v10l7 4.5" fill="none" stroke="#ffffff" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M26 11h12" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round"/>
+</svg>

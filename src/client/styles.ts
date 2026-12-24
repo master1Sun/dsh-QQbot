@@ -3232,9 +3232,10 @@ select.qbot-input {
   --qbot-toast-border: var(--dsw-alias-border-l2, #b8bcc4);
   --qbot-toast-bg: var(--dsw-alias-bg-layer-1, #fff);
   position: fixed;
-  top: 16px;
+  top: var(--dsh-frame-overlay-top, 16px);
   right: 16px;
   z-index: 2147483000;
+  -webkit-app-region: no-drag;
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -3257,6 +3258,32 @@ select.qbot-input {
 .qbot-toastFloat.is-error { --qbot-toast-fg: var(--dsw-alias-state-error-primary, #d54941); }
 /* 更新进行中：文字与边框进度弧统一用蓝色信息色（不出现绿色） */
 .qbot-toastFloat.is-busy { --qbot-toast-fg: var(--dsw-alias-state-info-primary, #3370ff); }
+/* dsh 桌面端无边框标题栏适配：避开 Windows 标题栏 / macOS 红绿灯区，全屏时回落顶部 16px */
+html[data-windows-titlebar] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, calc(var(--dsh-windows-titlebar-height, 36px) + 16px));
+}
+html[data-windows-titlebar][data-fullscreen] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, 16px);
+}
+html[data-platform="darwin"] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, 68px);
+}
+html[data-platform="darwin"][data-fullscreen] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, 16px);
+}
+/* dsh 桌面端无边框标题栏适配：避开 Windows 标题栏 / macOS 红绿灯区，全屏时回落顶部 16px */
+html[data-windows-titlebar] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, calc(var(--dsh-windows-titlebar-height, 36px) + 16px));
+}
+html[data-windows-titlebar][data-fullscreen] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, 16px);
+}
+html[data-platform="darwin"] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, 68px);
+}
+html[data-platform="darwin"][data-fullscreen] .qbot-toastFloat {
+  top: var(--dsh-frame-overlay-top, 16px);
+}
 .qbot-toastFloat:hover {
   background: color-mix(in srgb, var(--qbot-toast-fg) 10%, var(--qbot-toast-bg));
   color: var(--qbot-toast-fg);

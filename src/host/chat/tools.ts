@@ -34,6 +34,8 @@ export interface QqbotToolsContext {
   memory?: ChatMemoryStore;
   /** AI 操作助手：让 agent 在聊天里直接说人话操作群 / 频道。 */
   aiOps?: AiOpsService;
+  /** 查询后端功能开关是否启用（用于按 scope 校验群/频道插件状态）。 */
+  hasFeature?: (feature: string) => boolean;
   logger: Pick<Console, "info" | "warn" | "error">;
 }
 
@@ -123,7 +125,14 @@ async function guardMediaSource(
   }
 }
 
-export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger }: QqbotToolsContext): ToolDefinition[] {
+export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, hasFeature, logger }: QqbotToolsContext): ToolDefinition[] {
+  /** 校验群聊或频道 AI 操作所属功能插件已开启。 */
+  const ensureScopeFeature = (scope: "group" | "guild"): void => {
+    if (hasFeature && !hasFeature(scope)) {
+      const label = scope === "group" ? "QQ 机器人 · 群聊能力" : "QQ 机器人 · 频道管理";
+      throw new Error(`当前${scope === "group" ? "群聊" : "频道"}操作的功能插件未启用，请先在插件管理中开启「${label}」。`);
+    }
+  };
   /**
    * 归档一条「机器人主动发出的媒体」（图片 / 视频 / 文件）。
    *
@@ -716,7 +725,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
       },
       output: OBJECT_OUTPUT,
       async execute(args: unknown, exec: ToolRunContext) {
-        if (!aiOps) throw new Error("AI 操作助手服务不可用，请重启 dsh web 后再试。");
+        if (!aiOps) throw new Error("AI 操作助手未启用，请先在插件管理中开启「QQ 机器人 · 群聊能力」或「QQ 机器人 · 频道管理」。");
         const a = (args ?? {}) as {
           instruction?: unknown; guildId?: unknown; channelId?: unknown; entities?: unknown;
         };
@@ -728,6 +737,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
           throw new Error("当前是单聊会话，没有可管理的群。请在 QQ 群里对话，或在 guildId 里指定频道。");
         }
         const scope: AiScope = guildId ? "guild" : "group";
+        ensureScopeFeature(scope);
         let entities: AiEntity[] = Array.isArray(a.entities)
           ? a.entities.flatMap((row) => {
               if (!row || typeof row !== "object") return [];
@@ -785,10 +795,11 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         const keyword = typeof a.keyword === "string" ? a.keyword.trim().slice(0, 60) : "";
         const limit = typeof a.limit === "number" ? a.limit : 12;
         // scope 显式指定优先；否则按当前会话（群聊会话→group，其余→guild）
-        let scope = a.scope === "group" || a.scope === "guild" ? a.scope : "";
+        let scope: "group" | "guild" | "" = a.scope === "group" || a.scope === "guild" ? a.scope : "";
         if (!scope) {
           try { scope = requireBot(exec).scope === "group" ? "group" : "guild"; } catch { scope = "guild"; }
         }
+        ensureScopeFeature(scope);
         const rows = findApiEntries(keyword, limit, scope);
         return {
           ok: true,
@@ -829,8 +840,9 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
         const inputPath = typeof a.path === "string" ? a.path.trim() : "";
         const chat = requireBot(exec);
         // scope 显式指定优先；否则按当前会话（群聊→group，其余→guild）
-        let scope = a.scope === "group" || a.scope === "guild" ? a.scope : "";
+        let scope: "group" | "guild" | "" = a.scope === "group" || a.scope === "guild" ? a.scope : "";
         if (!scope) scope = chat.scope === "group" ? "group" : "guild";
+        ensureScopeFeature(scope);
         const matched = matchExecutableApi(method, inputPath, scope);
         if (!matched) throw new Error(`接口不在${scope === "group" ? "群聊" : "频道"}白名单：${method} ${inputPath}。请先调用 qqbot_api_help 查看支持的接口。`);
         const template = matched.entry[1];
@@ -923,7 +935,7 @@ export function buildQqbotTools({ bots, store, scriptGen, memory, aiOps, logger 
   ];
 }
 
-/** 工具 → 所属功能块（与 cordis.patch.yml 的 config.feature 对应）。 */
+/** 工具 → 注册分组标识（对应 registerQqbotTools 的 feature 参数）。 */
 export const TOOL_FEATURE: Readonly<Record<string, string>> = {
   qqbot_schedule_list: "schedule",
   qqbot_schedule_add: "schedule",
@@ -933,9 +945,9 @@ export const TOOL_FEATURE: Readonly<Record<string, string>> = {
   qqbot_memory_add: "memory",
   qqbot_memory_list: "memory",
   qqbot_memory_clear: "memory",
-  qqbot_manage: "guild",
-  qqbot_api_help: "guild",
-  qqbot_api_call: "guild",
+  qqbot_manage: "aiOps",
+  qqbot_api_help: "aiOps",
+  qqbot_api_call: "aiOps",
   qqbot_request_approval: "group",
 };
 

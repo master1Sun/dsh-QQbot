@@ -58,7 +58,7 @@ export const FEATURE_LABELS: Readonly<Record<FeatureName, string>> = {
 /** 各功能块负责的 RPC 端点前缀（core 的 handle 据此做开关门控）。 */
 export const FEATURE_RPC_PREFIXES: Readonly<Record<Exclude<FeatureName, "core">, readonly string[]>> = {
   group: ["autoReply.", "moderation.", "join.auto.", "platform."],
-  guild: ["guild.", "ai."],
+  guild: ["guild."],
   stats: ["stats."],
   schedule: ["schedule."],
   memory: ["memory."],
@@ -207,6 +207,9 @@ export function lazyService<T extends object>(
 
 /** 判断某个 RPC 端点是否属于已禁用的功能块，返回被禁用的功能名或 null。 */
 export function disabledFeatureForEndpoint(core: QqbotCore, endpoint: string): FeatureName | null {
+  if (endpoint.startsWith("ai.")) {
+    return core.features.has("group") || core.features.has("guild") ? null : "group";
+  }
   for (const [feature, prefixes] of Object.entries(FEATURE_RPC_PREFIXES) as Array<
     [Exclude<FeatureName, "core">, readonly string[]]
   >) {

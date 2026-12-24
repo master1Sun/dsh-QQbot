@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderMarkdown } from "../src/client/md.js";
 import { isPermissionAdmin } from "../src/host/infra/permissions.js";
-import { assertLocalMediaPath, assertSafeMediaUrl } from "../src/host/infra/net-guard.js";
+import { assertLocalMediaPath, assertSafeMediaUrl, isReservedIPv6, isReservedIp } from "../src/host/infra/net-guard.js";
 import { ApprovalManager, type ApprovalInteractionEvent } from "../src/host/messaging/approval.js";
 import { Outbox } from "../src/host/messaging/outbox.js";
 import { chunkReply, createBotState, markIncoming } from "../src/host/messaging/state.js";
@@ -70,6 +70,23 @@ test("assertSafeMediaUrl：关闭 ssrfGuard 时仍拒绝内网与回环 IP 字�
   await assert.rejects(() => assertSafeMediaUrl("http://192.168.1.10/a.png", guard));
   await assert.rejects(() => assertSafeMediaUrl("http://10.0.0.5/a.png", guard));
   await assert.rejects(() => assertSafeMediaUrl("http://[::1]/a.png", guard));
+  await assert.rejects(() => assertSafeMediaUrl("http://[::ffff:127.0.0.1]/a.png", guard));
+  await assert.rejects(() => assertSafeMediaUrl("http://[2001:db8::1]/a.png", guard));
+  await assert.rejects(() => assertSafeMediaUrl("http://[64:ff9b::10.0.0.1]/a.png", guard));
+});
+
+test("isReservedIPv6：覆盖文档段、NAT64、6to4 与 IPv4 映射", () => {
+  for (const ip of [
+    "::", "::1", "fc00::1", "fd12::1", "fe80::1", "ff02::1",
+    "::ffff:127.0.0.1", "::10.0.0.1", "2001:db8::1", "2001:0db8::1",
+    "64:ff9b::10.0.0.1", "64:ff9b:1:0:0:0:0:10.0.0.1",
+    "2002:0a00:0001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:0::1",
+  ]) {
+    assert.equal(isReservedIPv6(ip), true, `应判保留：${ip}`);
+    assert.equal(isReservedIp(ip), true, `应判保留：${ip}`);
+  }
+  assert.equal(isReservedIPv6("2001:4860:4860::8888"), false);
+  assert.equal(isReservedIPv6("fe80::1%eth0"), true);
 });
 
 function makeInteraction(opts: { id: string; buttonData: string; clicker: string; group?: string; user?: string }): ApprovalInteractionEvent {

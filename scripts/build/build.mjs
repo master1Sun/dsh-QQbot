@@ -1,15 +1,15 @@
-// esbuild 构建 dsh-qqbot 与 7 个独立本地功能插件包 + 小鲸鱼余额挂件（npm run build）。
+// esbuild 构建 dsh-qqbot 与 7 个内置功能子包 + 小鲸鱼余额挂件（npm run build）。
 // 产物：
 //   lib/index.js   — Node ESM host 入口（基础连接）；@deepseek-ai/* 由 DSH host 解析，不打包。
-//   lib/slot.js    — 功能插件的 cordis 服务槽入口，独立功能包共享这一份实现。
-//   lib/client.js  — 浏览器入口，DSH 客户端模块格式（window.__ModuleLoader__.load）。
-//   plugins/<feature>/ — 每个功能的独立插件包（package.json + lib/index.js + locale）。
+//   lib/slot.js    — 功能子包的 cordis 服务槽入口，复用主入口实例。
+//   lib/client.js  — 浏览器入口（含全部功能 UI 注册，按后端 features 开关动态显隐）。
+//   plugins/<feature>/ — 内置功能子包（package.json + lib/index.js + locale），由主包 exports 子路径加载。
 //   plugins/whale/     — 内置小鲸鱼余额挂件（来自 vendor/whale，独立 cordis 插件、默认关闭）。
-// CLI 与类型声明由独立脚本产出（build:cli / build:types），不进入默认构建。
+// 类型声明由 build:types 独立产出，不进入默认构建。
 import { build as esbuildBuild } from "esbuild";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const libDir = join(root, "lib");
@@ -19,10 +19,21 @@ const PLUGIN_ID = pkg.name;
 
 const FEATURES = ["group", "guild", "stats", "schedule", "memory", "archive", "manifest"];
 
-for (const dir of [libDir, pluginsDir]) {
+async function cleanDir(target) {
   try {
-    await rm(dir, { recursive: true, force: true });
-  } catch { /* 清理失败不影响构建——esbuild 会覆盖产物 */ }
+    await rm(target, { recursive: true, force: true });
+    return;
+  } catch { /* 目录整体删除被拦截时回退逐文件清理 */ }
+  for (const entry of await readdir(target, { withFileTypes: true }).catch(() => [])) {
+    const full = join(target, entry.name);
+    if (entry.isDirectory()) await cleanDir(full);
+    else await unlink(full).catch(() => {});
+  }
+  await rmdir(target).catch(() => {});
+}
+
+for (const dir of [libDir, pluginsDir]) {
+  await cleanDir(dir);
   await mkdir(dir, { recursive: true });
 }
 
@@ -64,27 +75,6 @@ const clientFooter = [
   "",
 ].join("\n");
 
-// 功能插件客户端 bundle 复用核心共享运行时，避免重复打包状态模块。
-const sharedClientModules = new Set([
-  join(root, "src/client/i18n/index.ts"),
-  join(root, "src/client/ui.tsx"),
-  join(root, "src/client/toast.tsx"),
-  join(root, "src/client/group-info.ts"),
-  join(root, "src/client/right-panel/api.ts"),
-]);
-const coreRuntimeAlias = {
-  name: "qqbot-core-runtime-alias",
-  setup(build) {
-    build.onResolve({ filter: /^\./ }, (args) => {
-      const raw = resolve(args.resolveDir, args.path);
-      const candidates = [raw, raw.replace(/\.js$/, ".ts"), raw.replace(/\.js$/, ".tsx"), `${raw}.ts`, `${raw}.tsx`];
-      if (candidates.some((item) => sharedClientModules.has(item))) {
-        return { path: PLUGIN_ID, external: true };
-      }
-      return null;
-    });
-  },
-};
 
 await esbuildBuild({
   entryPoints: [join(root, "src/client/index.tsx")],
@@ -103,7 +93,7 @@ await esbuildBuild({
   logLevel: "info",
 });
 
-// --- 4) 7 个本地独立功能插件包 ------------------------------------------
+// --- 4) 7 个内置功能子包（仅 host 入口与 locale，UI 统一打进主 lib/client.js）---
 for (const feature of FEATURES) {
   const dir = join(pluginsDir, feature);
   const en = JSON.parse(await readFile(join(root, "locale", feature, "en.json"), "utf8")).meta?.title ?? `${PLUGIN_ID}-${feature}`;
@@ -115,25 +105,15 @@ for (const feature of FEATURES) {
     description: en,
     type: "module",
     main: "./lib/index.js",
+    icon: "./icon.svg",
     exports: {
       ".": "./lib/index.js",
-      "./client": "./lib/client.js",
       "./package.json": "./package.json",
       "./locale/*": "./locale/*",
+      "./icon": "./icon.svg",
     },
-    dsh: {
-      client: {
-        platform: "web",
-        inject: Array.isArray(pkg.dsh?.client?.inject) ? pkg.dsh.client.inject : [],
-        external: [PLUGIN_ID],
-      },
-    },
-    files: ["lib", "locale"],
+    files: ["lib", "locale", "icon.svg"],
     license: pkg.license,
-    peerDependencies: {
-      "@deepseek-ai/cordis": "*",
-      [PLUGIN_ID]: pkg.version,
-    },
   }, null, 2) + "\n", "utf8");
   await writeFile(join(dir, "lib", "index.js"), [
     `import { applyFeatureSlot, featureInject } from ${JSON.stringify(PLUGIN_ID)};`,
@@ -145,31 +125,7 @@ for (const feature of FEATURES) {
   ].join("\n"), "utf8");
   await cp(join(root, "locale", feature, "zh.json"), join(dir, "locale", "zh.json"), { force: true });
   await cp(join(root, "locale", feature, "en.json"), join(dir, "locale", "en.json"), { force: true });
-  await esbuildBuild({
-    entryPoints: [join(root, `src/client/plugins/${feature}.tsx`)],
-    outfile: join(dir, "lib", "client.js"),
-    bundle: true,
-    format: "cjs",
-    platform: "browser",
-    target: "es2022",
-    charset: "utf8",
-    jsx: "automatic",
-    external: ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "@deepseek-ai/*", PLUGIN_ID],
-    plugins: [coreRuntimeAlias],
-    define: { __PLUGIN_VERSION__: JSON.stringify(pkg.version) },
-    banner: {
-      js: [
-        `window.__ModuleLoader__.load({`,
-        `\tid: ${JSON.stringify(`${PLUGIN_ID}-${feature}`)},`,
-        `\tfactory: (require) => {`,
-        `\t\tvar module = { exports: {} };`,
-        `\t\tvar exports = module.exports;`,
-      ].join("\n"),
-    },
-    footer: { js: clientFooter },
-    sourcemap: false,
-    logLevel: "warning",
-  });
+  await cp(join(root, "assets", "icons", `${feature}.svg`), join(dir, "icon.svg"), { force: true });
 }
 
 // --- 5) 内置小鲸鱼余额挂件：完整独立 cordis 插件，不依赖 QQ 基础连接 --------
@@ -205,4 +161,4 @@ for (const feature of FEATURES) {
   }, null, 2) + "\n", "utf8");
 }
 
-console.log(`build 完成：lib/ 下 index.js + slot.js + client.js，plugins/ 下 ${FEATURES.length} 个独立功能插件包 + 1 个小鲸鱼余额挂件`);
+console.log(`build 完成：lib/ 下 index.js + slot.js + client.js，plugins/ 下 ${FEATURES.length} 个内置功能子包 + 1 个小鲸鱼余额挂件`);

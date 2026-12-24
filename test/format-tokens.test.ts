@@ -32,5 +32,7 @@ describe("formatTokens", () => {
   it("异常值安全回退为 0", () => {
     assert.equal(formatTokens(Number.NaN), "0");
     assert.equal(formatTokens(-5), "0");
+    assert.equal(formatTokens(Number.POSITIVE_INFINITY), "0");
+    assert.equal(formatTokens(Number.NEGATIVE_INFINITY), "0");
   });
 });

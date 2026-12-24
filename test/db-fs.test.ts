@@ -73,3 +73,40 @@ test("db-fs：文本、二进制、追加、列目录、重命名与删除全部
     assert.deepEqual((await realReaddir(dir)).sort(), ["qqbot.db"]);
   });
 });
+
+test("db-fs：删除含下划线/百分号的目录不误伤相邻目录", async () => {
+  await withHome(async (dir) => {
+    const root = join(dir, "qqbot");
+    await writeFile(join(root, "a_b", "keep.txt"), "keep", "utf8");
+    await writeFile(join(root, "axb", "victim.txt"), "victim", "utf8");
+    await dbRm(join(root, "a_b"), { recursive: true, force: true });
+    await assert.rejects(() => readFile(join(root, "a_b", "keep.txt"), "utf8"), (err: any) => err.code === "ENOENT");
+    assert.equal(await readFile(join(root, "axb", "victim.txt"), "utf8"), "victim");
+
+    await writeFile(join(root, "g_1", "x.jsonl"), "x", "utf8");
+    await writeFile(join(root, "g%1", "y.jsonl"), "y", "utf8");
+    await dbRm(join(root, "g%1"), { recursive: true, force: true });
+    assert.equal(await readFile(join(root, "g_1", "x.jsonl"), "utf8"), "x");
+  });
+});
+
+test("db-fs：递归删除根目录清空顶层文件", async () => {
+  await withHome(async (dir) => {
+    const root = join(dir, "qqbot");
+    await writeFile(join(root, "bots.json"), "{}", "utf8");
+    await writeFile(join(root, "sub", "a.txt"), "a", "utf8");
+    await dbRm(root, { recursive: true, force: true });
+    assert.deepEqual(await readdir(root), []);
+  });
+});
+
+test("db-fs：重命名含下划线目录不误迁相邻目录", async () => {
+  await withHome(async (dir) => {
+    const root = join(dir, "qqbot");
+    await writeFile(join(root, "a_b", "f.txt"), "f", "utf8");
+    await writeFile(join(root, "axb", "g.txt"), "g", "utf8");
+    await rename(join(root, "a_b"), join(root, "a_b_new"));
+    assert.equal(await readFile(join(root, "a_b_new", "f.txt"), "utf8"), "f");
+    assert.equal(await readFile(join(root, "axb", "g.txt"), "utf8"), "g");
+  });
+});

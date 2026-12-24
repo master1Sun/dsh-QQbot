@@ -26,15 +26,15 @@ function compose(...items: FeatureInstaller[]): FeatureInstaller {
 }
 
 const installers: Record<Exclude<FeatureName, "core">, FeatureInstaller> = {
-  // 群聊能力：群资料 / 成员 / 禁言、群规审核、入群审批、关键词回复、审批与提问桥接。
-  group: compose(installModeration, installApprovalBridges),
-  // 频道管理：频道 AI 接管、自动回帖、违规词处置与执行记录（AI 操作助手）。
+  // 群聊能力：群资料 / 成员 / 禁言、群规审核、入群审批、关键词回复、审批与提问桥接、群聊 AI 操作助手。
+  group: compose(installModeration, installApprovalBridges, installAiOps),
+  // 频道管理：频道 AI 接管、自动回帖、违规词处置、频道 AI 操作助手与执行记录。
   guild: compose(installGuild, installAiOps),
   stats: installStats,
   schedule: installSchedule,
   memory: installMemory,
   archive: installArchive,
-  // 配置清单只需注册 feature 标记，页面显隐由客户端按 features 联动。
+  // 配置清单仅注册 feature 标记，前端页面由客户端按实时 features 集合显隐，无独立 RPC。
   manifest: () => () => {},
 };
 

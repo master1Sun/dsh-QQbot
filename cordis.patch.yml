@@ -1,29 +1,28 @@
-# dsh-qqbot bundle patch：各功能模块是随主包附带的独立插件包（@sunjuntao/dsh-qqbot-<feature>），
-# 由主包 dependencies 的 file: 依赖在 npm / git 安装时自动提供，无需额外发布子包。
-# 以 cordis 插槽方式插入，彼此独立、共同依赖基础连接，开启后自动联合运行。
-# 每个功能包自带 host 入口与客户端 UI 模块，插件启用时 UI 才随模块加载。
+# dsh-qqbot bundle patch：各功能模块作为内置子包随主包附带，通过主包 exports 的子路径加载。
+# 不依赖根包外的独立裸包链接，npm / pnpm / git 安装均可直接解析。
+# 以 cordis 插槽方式插入，除小鲸鱼挂件外共同依赖基础连接，开启后自动联合运行。
+# 功能前端 UI 随主客户端 bundle 加载，按后端功能开关实时显隐。
 # 「频道管理」「配置清单」「小鲸鱼余额挂件」默认关闭，需要时在插件管理中开启。
 - insert:
     - id: qqbot
       name: '@sunjuntao/dsh-qqbot'
-      config: { feature: core }
     - id: qqbot-group
-      name: '@sunjuntao/dsh-qqbot-group'
+      name: '@sunjuntao/dsh-qqbot/plugins/group'
     - id: qqbot-guild
-      name: '@sunjuntao/dsh-qqbot-guild'
+      name: '@sunjuntao/dsh-qqbot/plugins/guild'
       disabled: true
     - id: qqbot-stats
-      name: '@sunjuntao/dsh-qqbot-stats'
+      name: '@sunjuntao/dsh-qqbot/plugins/stats'
     - id: qqbot-schedule
-      name: '@sunjuntao/dsh-qqbot-schedule'
+      name: '@sunjuntao/dsh-qqbot/plugins/schedule'
     - id: qqbot-memory
-      name: '@sunjuntao/dsh-qqbot-memory'
+      name: '@sunjuntao/dsh-qqbot/plugins/memory'
     - id: qqbot-archive
-      name: '@sunjuntao/dsh-qqbot-archive'
+      name: '@sunjuntao/dsh-qqbot/plugins/archive'
     - id: qqbot-manifest
-      name: '@sunjuntao/dsh-qqbot-manifest'
+      name: '@sunjuntao/dsh-qqbot/plugins/manifest'
       disabled: true
-    # 独立挂载的小鲸鱼余额挂件，完全独立于 QQ 机器人基础连接，默认关闭
+    # 独立挂载的小鲸鱼余额挂件，不依赖 QQ 机器人基础连接；切换开关后需重启宿主生效
     - id: qqbot-whale
-      name: '@sunjuntao/dsh-qqbot-whale'
+      name: '@sunjuntao/dsh-qqbot/plugins/whale'
       disabled: true

@@ -2,7 +2,7 @@
  * 群插件配置行：群全量回复 / 引用原话 / 敏感词。
  */
 import * as React from "react";
-import { SettingRow, TextArea, h, t, type FeatureViewProps } from "@sunjuntao/dsh-qqbot";
+import { SettingRow, TextArea, h, t, type FeatureViewProps } from "../runtime.js";
 
 export function GroupChatRows(props: FeatureViewProps) {
   const { form, saveField } = props;

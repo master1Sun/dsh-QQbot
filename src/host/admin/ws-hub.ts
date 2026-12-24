@@ -1,21 +1,4 @@
-/**
- * WebSocket 推送中枢：向设置界面长连接推送「机器人列表 / 连接状态已变化」事件。
- *
- * 背景：客户端此前用 15s 轮询 bots.list 检测登录状态变化，后改用 SSE
- *（`GET /qqbot-settings/events`）。SSE 是单向半双工、只能走 HTTP 请求通道，
- * 而 dsh 的 `webServer` 提供了 `registerUpgrade`（精确路径 HTTP upgrade），
- * 本模块改为在 `ws://<host>/qqbot-settings/events` 上提供全双工 WebSocket。
- *
- * 职责边界：
- *  - 本模块只做 RFC 6455 传输（握手 + 帧编解码 + ping/pong 心跳 + 广播）；
- *  - 鉴权栅栏（Host/Origin + 浏览器会话）在 `rpc-channel.ts` 的 upgrade 入口执行，
- *    与 RPC 通道共用同一套策略；
- *  - 广播内容为极小的 JSON 帧 `{ event, data }`，客户端按 `event` 分派。
- *
- * 实现取舍：只支持 RFC 6455 的最小必要子集——文本帧、分片重组、ping/pong、
- * close；不支持扩展协商（Sec-WebSocket-Extensions）、不支持 permessage-deflate。
- * 浏览器客户端不协商扩展，因此不受影响。
- */
+/** WebSocket 推送中枢：向设置界面长连接广播事件帧。 */
 import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";

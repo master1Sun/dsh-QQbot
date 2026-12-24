@@ -124,7 +124,7 @@ function parseField(
       range = tok.slice(0, slash);
       stepStr = tok.slice(slash + 1);
     }
-    const step = stepStr === undefined ? 1 : Number(stepStr);
+    const step = stepStr === undefined ? 1 : /^\d+$/.test(stepStr) ? Number(stepStr) : NaN;
     if (!Number.isInteger(step) || step < 1) return null;
     let lo: number;
     let hi: number;

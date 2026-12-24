@@ -1,36 +1,50 @@
 {
   "name": "@sunjuntao/dsh-qqbot",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "description": "Connect the official QQ bot to a local DeepSeek Harness.",
   "type": "module",
   "main": "./lib/index.js",
+  "bin": {
+    "dsh-qqbot": "./bin/dsh-qqbot.mjs"
+  },
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./slot": "./lib/slot.js",
     "./package.json": "./package.json",
+    "./icon": "./icon.svg",
     "./locale/*": "./locale/*",
     "./plugins/group": "./plugins/group/lib/index.js",
     "./plugins/group/locale/*": "./plugins/group/locale/*",
+    "./plugins/group/icon": "./plugins/group/icon.svg",
     "./plugins/guild": "./plugins/guild/lib/index.js",
     "./plugins/guild/locale/*": "./plugins/guild/locale/*",
+    "./plugins/guild/icon": "./plugins/guild/icon.svg",
     "./plugins/stats": "./plugins/stats/lib/index.js",
     "./plugins/stats/locale/*": "./plugins/stats/locale/*",
+    "./plugins/stats/icon": "./plugins/stats/icon.svg",
     "./plugins/schedule": "./plugins/schedule/lib/index.js",
     "./plugins/schedule/locale/*": "./plugins/schedule/locale/*",
+    "./plugins/schedule/icon": "./plugins/schedule/icon.svg",
     "./plugins/memory": "./plugins/memory/lib/index.js",
     "./plugins/memory/locale/*": "./plugins/memory/locale/*",
+    "./plugins/memory/icon": "./plugins/memory/icon.svg",
     "./plugins/archive": "./plugins/archive/lib/index.js",
     "./plugins/archive/locale/*": "./plugins/archive/locale/*",
+    "./plugins/archive/icon": "./plugins/archive/icon.svg",
     "./plugins/manifest": "./plugins/manifest/lib/index.js",
     "./plugins/manifest/locale/*": "./plugins/manifest/locale/*",
+    "./plugins/manifest/icon": "./plugins/manifest/icon.svg",
     "./plugins/whale": "./plugins/whale/lib/index.js",
-    "./plugins/whale/locale/*": "./plugins/whale/locale/*"
+    "./plugins/whale/locale/*": "./plugins/whale/locale/*",
+    "./plugins/whale/icon": "./plugins/whale/icon.png"
   },
   "files": [
     "lib",
+    "bin",
     "plugins",
     "locale",
+    "icon.svg",
     "cordis.patch.yml",
     "用户手册.md"
   ],
@@ -77,7 +91,7 @@
   },
   "scripts": {
     "link-dsh-deps": "node scripts/deploy/link-dsh-deps.mjs",
-    "build": "node scripts/build/build.mjs",
+    "build": "node scripts/build/build.mjs && node scripts/build/build-cli.mjs",
     "build:cli": "node scripts/build/build-cli.mjs",
     "build:types": "tsc --emitDeclarationOnly --declaration --rootDir src --outDir types --skipLibCheck",
     "typecheck": "tsc --noEmit",
@@ -87,21 +101,13 @@
     "sync": "node scripts/deploy/sync-to-profile.mjs",
     "deploy": "npm run build && npm run sync",
     "prepare": "npm run build",
-    "prepublishOnly": "npm run build && npm run build:cli && npm run build:types"
+    "prepublishOnly": "npm run build && npm run build:types"
   },
   "packageManager": "npm@10.9.9",
   "engines": {
     "node": ">=22.19"
   },
   "dependencies": {
-    "@sunjuntao/dsh-qqbot-archive": "file:./plugins/archive",
-    "@sunjuntao/dsh-qqbot-group": "file:./plugins/group",
-    "@sunjuntao/dsh-qqbot-guild": "file:./plugins/guild",
-    "@sunjuntao/dsh-qqbot-manifest": "file:./plugins/manifest",
-    "@sunjuntao/dsh-qqbot-memory": "file:./plugins/memory",
-    "@sunjuntao/dsh-qqbot-schedule": "file:./plugins/schedule",
-    "@sunjuntao/dsh-qqbot-stats": "file:./plugins/stats",
-    "@sunjuntao/dsh-qqbot-whale": "file:./plugins/whale",
     "@tencent-connect/qqbot-connector": "^1.2.0",
     "@tencent-connect/qqbot-nodejs": "^1.0.4",
     "js-yaml": "^5.4.1",
@@ -135,5 +141,6 @@
     "@types/react": "^18.3.31",
     "esbuild": "^0.23.0",
     "typescript": "^5.6.0"
-  }
+  },
+  "icon": "./icon.svg"
 }

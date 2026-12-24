@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "QQ Bot · Group Features",
-    "description": "Group info and members, keyword auto replies, group-rule moderation, join approval, and approvals in QQ."
+    "description": "Per-group overrides, group info and members, keyword auto replies, moderation, join approval, QQ approval/question bridge (incl. private chat), and group AI ops."
   }
 }

@@ -15,7 +15,7 @@ import {
   useGroupInfos,
   val,
   type FeatureViewProps,
-} from "@sunjuntao/dsh-qqbot";
+} from "../runtime.js";
 
 interface ArchiveStatsData {
   total: number;

@@ -30,15 +30,14 @@ function getWorkbenchApi(): { apiVersion: number; activityBar: { register: (v: a
 
 let installed = false;
 
-/**
- * 安装文件工作台扩展视图。全局未就绪时轮询等待（插件加载顺序不确定）。
- * 幂等：模块级 `installed` 守卫 + 同 id 覆盖，重复调用不会重复注册。
- */
-export function installScheduleWorkbenchView(): void {
-  if (installed) return;
+/** 安装文件工作台扩展视图（定时消息功能开启时调用），返回卸载函数。 */
+export function installScheduleWorkbenchView(): () => void {
+  if (installed) return () => {};
   installed = true;
+  let retryTimer: number | undefined;
 
   const attempt = (n: number): void => {
+    if (!installed) return;
     const api = getWorkbenchApi();
     if (api) {
       api.activityBar.register({
@@ -116,7 +115,17 @@ export function installScheduleWorkbenchView(): void {
       return;
     }
     // 未就绪：200ms 后重试，最多约 30s（150 次）。
-    if (n < 150) window.setTimeout(() => attempt(n + 1), 200);
+    if (n < 150) retryTimer = window.setTimeout(() => attempt(n + 1), 200);
   };
   attempt(0);
+  return () => {
+    if (!installed) return;
+    installed = false;
+    if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+    retryTimer = undefined;
+    const api = getWorkbenchApi();
+    if (api && typeof api.activityBar.unregister === "function") {
+      try { api.activityBar.unregister(QQBOT_WORKBENCH_VIEW_ID); } catch { /* 忽略 */ }
+    }
+  };
 }

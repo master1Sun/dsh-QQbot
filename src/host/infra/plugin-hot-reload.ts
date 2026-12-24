@@ -107,8 +107,8 @@ export function startFeatureHotReload(
           } else {
             const fork = loaded.get(feature) as { dispose?: () => void } | undefined;
             fork?.dispose?.();
-            loaded.delete(feature);
           }
+          loaded.delete(feature);
           logger.info(`[dsh-qqbot] 插件热关闭：${feature}`);
         }
       } catch (error) {

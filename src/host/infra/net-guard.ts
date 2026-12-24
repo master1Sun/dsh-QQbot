@@ -46,17 +46,33 @@ export function isReservedIPv4(ip: string): boolean {
   return false;
 }
 
-/** IPv6 是否落在私有/保留段（含 IPv4 映射地址）。 */
+/** IPv6 是否落在私有/保留段（含 IPv4 映射/过渡地址）。 */
 export function isReservedIPv6(ip: string): boolean {
-  const lower = ip.toLowerCase().replace(/^\[|\]$/g, "");
-  // IPv4 映射/兼容地址（::ffff:10.0.0.1、::127.0.0.1）→ 按 v4 判定。
-  const mapped = /^::(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower)
-    ?? /^::(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower);
+  const lower = ip.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const mapped = /^::(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower);
   if (mapped) return isReservedIPv4(mapped[1]!);
-  if (lower === "::" || lower === "::1") return true; // 未指定 / 回环
-  if (/^f[cd]/.test(lower)) return true; // fc00::/7 唯一本地
-  if (/^fe[89ab]/.test(lower)) return true; // fe80::/10 链路本地
-  if (/^ff/.test(lower)) return true; // 组播
+  const mappedHex = /^::ffff:(?:0:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1]!, 16);
+    const lo = parseInt(mappedHex[2]!, 16);
+    return isReservedIPv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+  }
+  if (lower === "::" || lower === "::1") return true;
+  if (/^f[cd]/.test(lower)) return true;
+  if (/^fe[89ab]/.test(lower)) return true;
+  if (/^ff/.test(lower)) return true;
+  if (/^2001:0?db8:/.test(lower)) return true;
+  if (/^64:ff9b::/.test(lower)) return true;
+  if (/^2001:0{1,4}:/.test(lower)) return true;
+  const nat64 = /^64:ff9b:1:.*:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower);
+  if (nat64) return isReservedIPv4(nat64[1]!);
+  const sixToFour = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):/.exec(lower);
+  if (sixToFour) {
+    const hi = parseInt(sixToFour[1]!, 16);
+    const lo = parseInt(sixToFour[2]!, 16);
+    const v4 = `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+    return isReservedIPv4(v4);
+  }
   return false;
 }
 

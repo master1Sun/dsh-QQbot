@@ -5,7 +5,8 @@
 const UNITS: Array<[number, string]> = [[1e12, "兆"], [1e8, "亿"], [1e4, "万"]];
 
 export function formatTokens(n: number): string {
-  const v = Math.max(0, Number(n) || 0);
+  const num = Number(n);
+  const v = Number.isFinite(num) ? Math.max(0, num) : 0;
   for (const [step, label] of UNITS) {
     if (v >= step) {
       const scaled = v / step;

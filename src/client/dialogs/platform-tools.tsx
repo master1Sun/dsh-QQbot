@@ -28,7 +28,7 @@ import {
   type PlatformFocus, type ModTab,
 } from "./platform-tools-shared.js";
 import { infoCell, GroupPicker } from "./platform-tools-picker.js";
-import { isFeatureUiLoaded, useFeatureUiVersion } from "@sunjuntao/dsh-qqbot";
+import { isFeatureEnabled, useFeatureUiVersion } from "../registry.js";
 
 export type { PlatformFocus } from "./platform-tools-shared.js";
 
@@ -54,7 +54,7 @@ export function PlatformTools({ rpcCall, appId, groups, onNotify, focus, embedde
 }) {
   useLocale(); // 跟随宿主语言
   useFeatureUiVersion(); // 跟随已加载功能插件刷新子页
-  const featureLoaded = (name: string) => isFeatureUiLoaded(name);
+  const featureLoaded = (name: string) => isFeatureEnabled(name);
   const [busy, setBusy] = React.useState("");
 
   /** 统一动作包装：busy / 错误 / 成功提示（后两者上报给详情页）。 */

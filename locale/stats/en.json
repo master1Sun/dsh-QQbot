@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "QQ Bot · Token Usage",
-    "description": "Track model token usage and per-chat statistics in a dedicated Token usage page."
+    "description": "Track model token usage and per-chat statistics in the overview Token usage section."
   }
 }

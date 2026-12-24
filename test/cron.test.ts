@@ -42,6 +42,7 @@ test("parseCron：非法表达式返回 null", () => {
     "", "* * * *", "* * * * * *", // 段数不对
     "60 * * * *", "0 24 * * *", "0 0 0 * *", "0 0 32 * *", "0 0 * 13 *",
     "*/0 * * * *", "5-1 * * * *", "abc * * * *", "0 0 * * 8",
+    "*/1e2 * * * *", "*/+2 * * * *", "1-5/2.5 * * * *",
   ]) {
     assert.equal(parseCron(bad), null, `应非法：${bad}`);
     assert.equal(isValidCron(bad), false, `isValidCron 应 false：${bad}`);

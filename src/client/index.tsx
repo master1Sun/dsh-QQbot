@@ -50,11 +50,25 @@ import { setRpcCall } from "./right-panel/api.js";
 import { updateStore, publishUpdate, type UpdateState } from "./update-store.js";
 import { installStyles } from "./install-styles.js";
 import {
+  findNavFeature,
   getConfigRowContributions,
   getNavContributions,
+  isFeatureEnabled,
+  onFeatureFlagsChanged,
+  registerFeatureUi,
+  startFeatureSync,
   useFeatureUiVersion,
   type FeatureViewProps,
 } from "./registry.js";
+import { groupFeatureUi } from "./plugins/group.js";
+import { guildFeatureUi } from "./plugins/guild.js";
+import { statsFeatureUi } from "./plugins/stats.js";
+import { scheduleFeatureUi } from "./plugins/schedule.js";
+import { memoryFeatureUi } from "./plugins/memory.js";
+import { archiveFeatureUi } from "./plugins/archive.js";
+import { manifestFeatureUi } from "./plugins/manifest.js";
+import { installScheduleWorkbenchView } from "./workbench/schedule-view.js";
+import { installSchedSendTasks } from "./workbench/sched-send-tasks.js";
 
 export * as runtime from "./runtime.js";
 
@@ -310,7 +324,7 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
     }
   };
 
-  // ── 版本检查与自更新（host: update.check / update.apply，源 GitHub master 分支） ──
+  // ── 版本检查与自更新（update.check / update.apply） ──
   /** 后端多次重试可能长时间无响应，前端单独设超时，避免 busy 提示永久挂住。 */
   const withRpcTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
     new Promise<T>((resolve, reject) => {
@@ -665,8 +679,16 @@ export function QqbotSettingsTab({ rpcCall }: { rpcCall: RpcCall }) {
       }
       case "feature": {
         const item = navContribs.find((n) => n.id === view.id);
-        if (!item) return overviewView();
-        return item.render(featureProps);
+        if (item) return item.render(featureProps);
+        const known = findNavFeature(view.id);
+        if (known && !isFeatureEnabled(known.featureId)) {
+          return h("div", { className: "qbot-pane" },
+            h("div", { className: "qbot-emptyView" },
+              h("h3", null, fmt("features.disabledTitle", known.nav.label())),
+              h("p", null, t("features.disabledHint")),
+              h("button", { className: "qbot-btn", type: "button", onClick: () => setView({ kind: "overview" }) }, t("console.navOverview"))));
+        }
+        return overviewView();
       }
       default:
         return null;
@@ -848,6 +870,39 @@ export function apply(ctx: any) {
   setRpcCall(rpcCall);
 
   ctx.effect(() => installStyles(), "qqbot-settings: styles");
+
+  // 功能 UI 统一注册，显隐由后端实时 features 集合控制。
+  ctx.effect(() => {
+    const disposers = [
+      groupFeatureUi(), guildFeatureUi(), statsFeatureUi(), scheduleFeatureUi(),
+      memoryFeatureUi(), archiveFeatureUi(), manifestFeatureUi(),
+    ].map((c) => registerFeatureUi(c));
+    return () => { for (const d of disposers) d(); };
+  }, "qqbot-settings: feature UI contributions");
+
+  ctx.effect(() => startFeatureSync(rpcCall), "qqbot-settings: feature sync");
+
+  // 定时工作台视图与后台任务桥随 schedule 开关挂载/卸载。
+  ctx.effect(() => {
+    let cleanup: (() => void) | null = null;
+    const sync = (features: Set<string> | null) => {
+      const want = features ? features.has("schedule") : true;
+      if (want && !cleanup) {
+        const offView = installScheduleWorkbenchView();
+        const offTasks = installSchedSendTasks();
+        cleanup = () => { offTasks(); offView(); };
+      } else if (!want && cleanup) {
+        cleanup();
+        cleanup = null;
+      }
+    };
+    const offFlags = onFeatureFlagsChanged(sync);
+    sync(null);
+    return () => {
+      offFlags();
+      if (cleanup) { cleanup(); cleanup = null; }
+    };
+  }, "qqbot-settings: schedule workbench");
 
   // ── 左侧栏入口（完整工作台，设置菜单里另有一个机器人分区） ─────────────────
   // 宿主的左侧栏是「图标列表 + 主区面板」两段式：

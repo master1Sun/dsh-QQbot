@@ -9,7 +9,7 @@ import {
   t,
   useGroupInfos,
   type FeatureViewProps,
-} from "@sunjuntao/dsh-qqbot";
+} from "../runtime.js";
 import { OverrideDialog } from "../dialogs/override-dialog.js";
 import { cooldownLabel } from "../meta.js";
 import { useGroupAutoReplies } from "./group-auto-replies.js";

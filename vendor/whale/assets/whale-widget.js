@@ -22382,20 +22382,55 @@ setInterval(function () { pollLastTurn(); pollWaitState(); pollUsageAlerts() }, 
 // ===== 精简模式：只保留宠物、宠物声音、余额显示与「语音/大小」设置 =====
 var LITE_MODULES = [
   { type: 'balance', size: 13, color: '', tpl: '{balance_ds}' },
-  { type: 'liteCalls', size: 4, color: '' },
-  { type: 'liteTokens', size: 10, color: '' },
+  { type: 'liteCalls', size: 7, color: '' },
+  { type: 'liteTokens', size: 7, color: '' },
 ]
 var liteOrigRowContentOf = bubbleRowContentOf
 bubbleRowContentOf = function (mod) {
   mod = mod || {}
   if (mod.type === 'liteCalls') {
     var c = state.todayCalls !== null && state.todayCalls !== undefined ? String(state.todayCalls) : '--'
-    return { txt: '今日调用 ' + c + ' 次', line: null }
+    return { txt: '次数 ' + c, line: null }
   }
   if (mod.type === 'liteTokens') {
-    return { txt: '今日用量 ' + fmtTokensM(state.todayTokens), line: null }
+    return { txt: '用量 ' + fmtTokensM(state.todayTokens), line: null }
   }
   return liteOrigRowContentOf(mod)
+}
+function liteFitRows() {
+  try {
+    var rows = textBox.querySelectorAll('.dshwv-trow')
+    var avail = (textBox.clientWidth || 0) - 4
+    if (!(avail > 0)) return
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i]
+      var fs = parseFloat(window.getComputedStyle ? window.getComputedStyle(r).fontSize : '0') || 0
+      if (!(fs > 0)) continue
+      var w = r.scrollWidth
+      if (w > avail) r.style.fontSize = Math.max(fs * 0.45, fs * avail / w) + 'px'
+    }
+  } catch (err) {}
+}
+var LITE_ICON_CALLS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>'
+var LITE_ICON_TOKENS = '<svg viewBox="0 0 24 24" fill="#ff5a36" stroke="#e6392e" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>'
+function liteDecorateRows() {
+  try {
+    var rows = textBox.querySelectorAll('.dshwv-trow')
+    for (var i = 0; i < rows.length; i++) {
+      var el = rows[i]
+      var txt = el.textContent || ''
+      var icon = ''
+      var val = ''
+      if (txt.indexOf('次数') === 0) {
+        icon = LITE_ICON_CALLS
+        val = txt.replace(/^次数\s*/, '')
+      } else if (txt.indexOf('用量') === 0) {
+        icon = LITE_ICON_TOKENS
+        val = txt.replace(/^用量\s*/, '')
+      }
+      if (icon) el.innerHTML = '<span class="dshwv-lite-ico">' + icon + '</span><span>' + val + '</span>'
+    }
+  } catch (err) {}
 }
 function liteRenderRows() {
   bubbleRenderModules(LITE_MODULES)
@@ -22406,6 +22441,8 @@ function liteRenderRows() {
       if (i === 0) rows[i].classList.add('dshwv-lite-amt')
       else rows[i].classList.add('dshwv-lite-cap')
     }
+    liteDecorateRows()
+    liteFitRows()
   } catch (err) {}
 }
 function liteShowBalance() {
@@ -22424,21 +22461,37 @@ applyBubbleCfgSeq = function () { bubbleSeq = bubbleDefaultQueue(); bubbleSeqIdx
 loadBubbleCfg = function () {}
 bubbleSeq = bubbleDefaultQueue()
 bubbleSeqIdx = 0
-bubbleNext = function () {}
-whaleClick = function () { liteShowBalance() }
+bubbleNext = function () {
+  try {
+    if (bubbleScene && bubbleScene.kind === 'cost') { hideCostBubble(); return }
+    if (bubbleScene && bubbleScene.kind === 'alert') { hideUsageAlertBubble(); return }
+    if (bubbleScene && bubbleScene.kind === 'wait') { dismissWaitBubble(); return }
+    bubbleClearAll()
+    bubbleScene = null
+    bubbleShown = false
+    bubbleCloseVisual()
+  } catch (err) {}
+}
+whaleClick = function () {
+  try {
+    if (bubbleScene && (bubbleScene.kind === 'cost' || bubbleScene.kind === 'alert' || bubbleScene.kind === 'wait')) return
+    liteShowBalance()
+  } catch (err) {}
+}
 showBubble = function () {}
-render = function () { if (bubbleShown) liteRenderRows() }
+render = function () {
+  try {
+    if (bubbleShown && (!bubbleScene || bubbleScene.kind === 'normal' || bubbleScene.kind === 'custom')) liteRenderRows()
+  } catch (err) {}
+}
 checkUsageAlerts = function () {}
 showUsagePopup = function () {}
-showCostBubble = function () {}
-hideCostBubble = function () {}
-showWaitBubble = function () {}
-hideWaitBubble = function () {}
-playTaskEndSound = function () {}
-playBindingSound = function () {}
-pollLastTurn = function () {}
-pollWaitState = function () {}
 loadApiModels = function () {}
+var liteOrigSceneOpen = sceneOpen
+sceneOpen = function (kind, renderFn, ttlMs) {
+  try { textBox.classList.remove('dshwv-lite-text') } catch (err) {}
+  return liteOrigSceneOpen(kind, renderFn, ttlMs)
+}
 fireTouchLongPressMenu = function () {}
 // 精简设置菜单：隐藏三杠按钮，右键小鲸鱼唤出「语音/大小」设置
 menuBtnHide = true
@@ -22468,7 +22521,11 @@ liteStyle.textContent = [
   '.dshwv-root{--dshw-lite-bg:#ffffff;--dshw-lite-stroke:#203170;--dshw-lite-ink:#1f2329}',
   '@media (prefers-color-scheme:dark){.dshwv-root{--dshw-lite-bg:#161a22;--dshw-lite-stroke:#5b6478;--dshw-lite-ink:#f5f7fa}}',
   '.dshwv-root .dshwv-bshape,.dshwv-root .dshwv-b1,.dshwv-root .dshwv-b2{fill:var(--dshw-lite-bg);stroke:var(--dshw-lite-stroke)}',
-  '.dshwv-lite-text .dshwv-trow{margin:calc(var(--dshw-u) * 4) auto;color:var(--dshw-lite-ink)!important;-webkit-text-fill-color:var(--dshw-lite-ink)!important;background:none!important;background-image:none!important;text-shadow:none!important}',
+  '.dshwv-root .dshwv-text{color:var(--dshw-lite-ink)}',
+  '.dshwv-lite-text .dshwv-trow{margin:calc(var(--dshw-u) * 4) auto;color:var(--dshw-lite-ink)!important;-webkit-text-fill-color:var(--dshw-lite-ink)!important;background:none!important;background-image:none!important;text-shadow:none!important;white-space:nowrap!important;overflow-wrap:normal!important;word-break:normal!important;max-width:none!important}',
+  '.dshwv-lite-text .dshwv-trow{display:flex;align-items:center;justify-content:center;gap:0.18em}',
+  '.dshwv-lite-text .dshwv-lite-ico{display:inline-flex;align-items:center;justify-content:center;width:1.05em;height:1.05em;flex:0 0 auto;opacity:.92}',
+  '.dshwv-lite-text .dshwv-lite-ico svg{width:100%;height:100%;display:block}',
   '.dshwv-lite-text .dshwv-lite-cap{background:none;border:0;padding:0;font-weight:600}',
   '.dshwv-lite-text .dshwv-lite-amt{font-weight:800}',
 ].join('')

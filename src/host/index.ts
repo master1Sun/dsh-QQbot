@@ -69,7 +69,6 @@ import {
   type FeatureName,
   type QqbotCore,
 } from "./core.js";
-import { applyFeature } from "./features/index.js";
 
 export { applyFeatureSlot, inject as featureInject } from "./features/slot.js";
 
@@ -139,11 +138,7 @@ async function resolveWebhookRuntime(
 
 export const inject = ["connection", "webServer", "agents", "agentPresets", "permissionPresets"];
 
-export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> & { feature?: string }) {
-  const feature = entryConfig?.feature ?? "core";
-  if (feature !== "core") {
-    return applyFeature(ctx, feature as FeatureName);
-  }
+export async function apply(ctx: Context, entryConfig: Partial<QqbotConfig> = {}) {
   const logger = (() => {
     const raw = (ctx as unknown as { logger?: unknown }).logger;
     if (typeof raw === "function") {

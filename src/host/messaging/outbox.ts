@@ -1,10 +1,4 @@
-/**
- * 投递出箱（可靠性）：被动回复发送失败时，把剩余内容写入 ~/.dsh/qqbot/outbox.json，
- * 由后台定时 flush 重试投递。被动回复窗口（群 / 单聊均 60 分钟，见 shared/passive-reply）大概率已过，
- * 因此重投统一走主动消息通道（受每日配额约束），保证「内容不丢」而非「原样送达」。
- *
- * 容量上限 200 条，超出丢弃最旧；每条最多重试 5 次，之后标记失败并清除。
- */
+/** 投递出箱：暂存发送失败的内容并定时重试，容量 200 条，每条最多重试 5 次。 */
 import { randomUUID } from "node:crypto";
 import { readStoreJson, writeStoreJson, pluginDataDir } from "../infra/store-file.js";
 import { join } from "node:path";
